@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="author" content="骆林枫" />
+    <meta name="music" content="春野杉卉《重逢在0.04秒》" />
+    <meta
+      name="description"
+      content="枫映流光：结合多人姿态粒子、运动拖尾与双手手势的实时枫叶交互视觉系统。"
+    />
+    <title>枫映流光 · Maple in Motion</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23ff6a39' d='M32 4 26 18l-8-7 1 12-12-4 7 11-11 1 9 8-7 6 12 2-3 9 11-4 1 8 6-7 7 7v-8l11 4-3-9 12-2-7-6 9-8-11-1 7-11-12 4 1-12-8 7z'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css?v=20261129-custom-presets-camera-switch-orange-music-credits-2" />
+  </head>
+  <body>
+    <main id="app">
+      <div class="camera-backdrop" id="cameraBackdrop" aria-hidden="true">
+        <video id="cameraBackdropVideo" autoplay muted playsinline></video>
+        <div class="camera-backdrop-shade"></div>
+      </div>
+      <canvas id="webglCanvas" aria-hidden="true"></canvas>
+      <div class="ambient-wash" aria-hidden="true"></div>
+      <canvas id="fallingLeafCanvas" aria-hidden="true"></canvas>
+      <div class="vignette" aria-hidden="true"></div>
+      <div class="grain" aria-hidden="true"></div>
+      <canvas id="personParticleCanvas" class="person-particle-canvas" aria-hidden="true"></canvas>
+
+      <header class="brand" aria-label="枫映流光">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 38 38">
+            <path
+              d="M20 3c-1.3 3.6-3.2 5.7-6.3 7.2l.8 3.7-5.3-2.1-2.2 3 4.7 4-4.9 2 .4 3.2 5.5-.5 1.8 3.7 4.2-4.4c1.1 1.8 2.1 4 2.6 6.2M18 23.5V35"
+            />
+          </svg>
+        </span>
+        <span class="brand-copy">
+          <strong>枫映</strong>
+          <small>MAPLE IN MOTION</small>
+        </span>
+      </header>
+
+      <div class="live-status" id="liveStatus" aria-live="polite">
+        <span class="status-orbit"><i></i></span>
+        <span id="statusText">等待开始</span>
+      </div>
+
+      <div class="camera-switcher" id="cameraSwitcher" aria-label="摄像头控制">
+        <button
+          class="camera-facing-button"
+          id="cameraFacingButton"
+          type="button"
+          aria-label="切换前后摄像头，当前为前置摄像头"
+        >
+          <span class="camera-facing-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <path d="M7 7h3l1.3-2h3.4L16 7h1.5A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-7A2.5 2.5 0 0 1 6.5 7z" />
+              <path d="M9.5 13.5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0z" />
+              <path d="M17.5 4.5a3 3 0 0 1 3 3M20.5 4v3.5H17" />
+            </svg>
+          </span>
+          <span class="camera-facing-copy">
+            <small>CAMERA</small>
+            <strong id="cameraFacingLabel">前置镜头</strong>
+          </span>
+        </button>
+
+        <div class="camera-zoom-switcher" id="cameraZoomSwitcher" hidden>
+          <span class="camera-zoom-label">ZOOM</span>
+          <div class="camera-zoom-options" id="cameraZoomOptions" role="group" aria-label="摄像头变焦"></div>
+        </div>
+      </div>
+
+      <aside class="control-dock" id="controlDock" aria-label="粒子视觉控制">
+        <button
+          class="dock-toggle"
+          id="dockToggle"
+          type="button"
+          aria-expanded="true"
+          aria-controls="dockContent"
+          aria-label="收起控制面板"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="m10.5 3.5-4.5 4.5 4.5 4.5" />
+          </svg>
+          <span class="toggle-label">收起</span>
+        </button>
+
+        <div class="dock-content" id="dockContent">
+          <div class="dock-heading">
+            <span>PARTICLE FORM</span>
+            <small>形态</small>
+          </div>
+
+          <div class="project-credit" aria-label="作品与音乐署名">
+            <span><small>ARTWORK</small><strong>骆林枫</strong></span>
+            <span><small>MUSIC</small><strong>春野杉卉 · 重逢在0.04秒</strong></span>
+          </div>
+
+          <div class="preset-grid" role="group" aria-label="选择粒子模型">
+            <button class="preset-card is-selected" data-preset="single" type="button">
+              <span class="preset-art single-art" aria-hidden="true">
+                <svg viewBox="0 0 90 74">
+                  <path
+                    d="M46.2 5.2 42.5 20l-9.3-8.1-1.6 11.9-10.7-6.2 1.9 12.3-11.6-3.8 5.9 11.8-12.1-.1 9.2 9-9.8 6.3 12.6 2.7-5.8 10.7 12.4-3.3-1.5 10.8 10-6.1 1.1 8.6 6.1-8.4 6.3 8.3.7-9 9.8 5.4-1.6-10.8 11.8 2.2-5.9-10.1 11.1-3.1-9.2-6 8.7-7.7-11.7-1.1 4.3-8.7-10.4 1.6.1-9.7-8.6 5.6z"
+                  />
+                  <path class="vein" d="M46 22v42m0-34-13 16m13-3 15-18m-15 9-19 8m19-18 23 11" />
+                </svg>
+              </span>
+              <span class="preset-copy"><strong>一叶知秋</strong><small>单体 · 精细叶脉</small></span>
+              <span class="preset-check" aria-hidden="true"></span>
+            </button>
+
+            <button class="preset-card" data-preset="cluster" type="button">
+              <span class="preset-art cluster-art" aria-hidden="true">
+                <svg viewBox="0 0 90 74">
+                  <path d="M44 7l-2 8 4 1-3 7 4 3-2 9 4 2-3 10 4 2-3 11 4 2-3 8 3 5-4 4-2-5 3-4-4-4 3-9-4-3 3-9-4-3 3-9-4-3 3-9-4-3 3-8-4-2 3-8z" />
+                  <path d="M24 27l5 4-4 5 2 5-5 4" />
+                  <path d="M65 25l-5 5 5 5-3 6 6 3" />
+                  <path d="M29 53l5 2-2 5 4 4-3 3" />
+                  <path d="M61 51l-4 3 2 5-4 4 3 3" />
+                </svg>
+              </span>
+              <span class="preset-copy"><strong>层林尽染</strong><small>满屏 · 单手成云</small></span>
+              <span class="preset-check" aria-hidden="true"></span>
+            </button>
+          </div>
+
+          <div class="control-section background-section">
+            <div class="control-label">
+              <span>画面背景</span>
+              <output id="backgroundOutput">纯黑</output>
+            </div>
+            <div class="background-options" role="group" aria-label="选择画面背景">
+              <button class="background-option is-selected" data-background="black" type="button">
+                <span class="background-swatch black-swatch" aria-hidden="true"></span>
+                <span>纯黑</span>
+              </button>
+              <button class="background-option" data-background="camera" type="button">
+                <span class="background-swatch camera-swatch" aria-hidden="true"></span>
+                <span>摄像头</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="control-section color-section">
+            <div class="control-label">
+              <label for="baseColor">基础色</label>
+              <output id="colorOutput" for="baseColor">#FF572B</output>
+            </div>
+            <div class="color-row">
+              <label class="color-well" for="baseColor">
+                <input id="baseColor" type="color" value="#ff572b" />
+                <span aria-hidden="true"></span>
+              </label>
+              <div class="swatches" role="group" aria-label="预设颜色">
+                <button type="button" data-color="#ff572b" style="--swatch: #ff572b" aria-label="朱砂橙"></button>
+                <button type="button" data-color="#ff8a3d" style="--swatch: #ff8a3d" aria-label="琥珀金"></button>
+                <button type="button" data-color="#ff7a2f" style="--swatch: #ff7a2f" aria-label="秋橙"></button>
+                <button type="button" data-color="#e15b75" style="--swatch: #e15b75" aria-label="胭脂红"></button>
+                <button type="button" data-color="#4fd1b5" style="--swatch: #4fd1b5" aria-label="松石绿"></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="control-section">
+            <div class="control-label">
+              <label for="densitySlider">粒子密度</label>
+              <output id="densityOutput" for="densitySlider">85%</output>
+            </div>
+            <input id="densitySlider" class="range" type="range" min="16" max="100" value="85" step="1" />
+          </div>
+
+          <div class="control-section">
+            <div class="control-label">
+              <label for="particleSizeSlider">粒子大小</label>
+              <output id="particleSizeOutput" for="particleSizeSlider">170%</output>
+            </div>
+            <input
+              id="particleSizeSlider"
+              class="range"
+              type="range"
+              min="40"
+              max="180"
+              value="170"
+              step="1"
+            />
+          </div>
+
+          <div class="gesture-guide">
+            <div class="gesture-item">
+              <span class="gesture-glyph">左</span>
+              <span><strong>捏合</strong><small>纵深缩放</small></span>
+            </div>
+            <div class="gesture-divider"></div>
+            <div class="gesture-item">
+              <span class="gesture-glyph">右</span>
+              <span><strong>指数</strong><small>1–3 指聚字</small></span>
+            </div>
+          </div>
+
+          <p class="reset-note"><span></span> 单手张掌成云 · 双手张掌散叶 · 上下抱球聚叶</p>
+
+        </div>
+      </aside>
+
+      <canvas id="poeticTextCanvas" class="poetic-text-canvas" aria-hidden="true"></canvas>
+
+      <section class="landing" id="landing" aria-label="开始枫映流光">
+        <div class="landing-halo" aria-hidden="true"></div>
+        <div class="landing-credit" aria-label="作品与音乐署名">
+          <span><small>作品作者</small><strong>骆林枫</strong></span>
+          <span><small>音乐</small><strong>春野杉卉《重逢在0.04秒》</strong></span>
+        </div>
+        <div class="landing-content">
+          <span class="landing-axis" aria-hidden="true"></span>
+          <p class="landing-kicker">PEOPLE PASS · LIGHT REMAINS <span></span></p>
+
+          <div class="camera-action">
+            <button class="start-button" id="cameraButton" type="button">
+              <span class="button-glow"></span>
+              <span class="button-label">启 用 摄 像 头</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M9 6.5h8.5A2.5 2.5 0 0 1 20 9v7a2.5 2.5 0 0 1-2.5 2.5H9M4 8l4-2v12l-4-2z" />
+              </svg>
+            </button>
+            <button class="preview-link" id="previewButton" type="button">无摄像头预览</button>
+          </div>
+
+          <div class="scan-state" id="scanState" aria-live="polite">
+            <span class="scan-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span id="scanText">站到画面中央，双手掌面朝向镜头并张开五指</span>
+            <span class="scan-progress"><i id="scanProgressBar"></i></span>
+          </div>
+
+          <div class="landing-instructions">
+            <div><span>01</span><strong>擦肩成叶</strong><small>每次路过留下光粒轮廓</small></div>
+            <div><span>02</span><strong>为相遇停留</strong><small>站到中央，掌面朝前张开五指</small></div>
+            <div><span>03</span><strong>开启秋夜</strong><small>双手握拳再回到封面</small></div>
+          </div>
+        </div>
+
+        <div class="scroll-cue" aria-hidden="true">
+          <span></span>
+          <small>AUTUMN / 11</small>
+        </div>
+      </section>
+
+      <div class="camera-runtime" aria-hidden="true">
+        <video id="cameraVideo" autoplay muted playsinline></video>
+        <canvas id="landmarkCanvas"></canvas>
+        <div id="cameraError" role="alert">
+          <small id="cameraErrorText">请允许浏览器使用摄像头后重试。</small>
+        </div>
+        <small id="cameraMode">MULTI-PERSON POSE</small>
+        <span id="cameraHint">站到中央 · 双手掌面朝向镜头</span>
+        <span id="handCount">0 / 2 · 0 PEOPLE</span>
+      </div>
+
+      <button class="fullscreen-button" id="fullscreenButton" type="button" aria-label="进入全屏">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M8 3H3v5m13-5h5v5M8 21H3v-5m13 5h5v-5" />
+        </svg>
+        <span>全屏</span>
+      </button>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </main>
+
+    <audio
+      id="backgroundMusic"
+      src="./assets/chongfeng-0-04.mp3?v=20261129"
+      loop
+      preload="auto"
+      aria-hidden="true"
+    ></audio>
+
+    <script type="module" src="./src/main.js?v=20261129-original-cloud-fall"></script>
+  </body>
+</html>
