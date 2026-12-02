@@ -3,8 +3,6 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="author" content="骆林枫" />
-    <meta name="music" content="春野杉卉《重逢在0.04秒》" />
     <meta
       name="description"
       content="枫映流光：结合多人姿态粒子、运动拖尾与双手手势的实时枫叶交互视觉系统。"
@@ -14,7 +12,7 @@
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath fill='%23ff6a39' d='M32 4 26 18l-8-7 1 12-12-4 7 11-11 1 9 8-7 6 12 2-3 9 11-4 1 8 6-7 7 7v-8l11 4-3-9 12-2-7-6 9-8-11-1 7-11-12 4 1-12-8 7z'/%3E%3C/svg%3E"
     />
-    <link rel="stylesheet" href="./styles.css?v=20261129-custom-presets-camera-switch-orange-music-credits-2" />
+    <link rel="stylesheet" href="./styles.css?v=20261128-default-density85-size170" />
   </head>
   <body>
     <main id="app">
@@ -48,32 +46,6 @@
         <span id="statusText">等待开始</span>
       </div>
 
-      <div class="camera-switcher" id="cameraSwitcher" aria-label="摄像头控制">
-        <button
-          class="camera-facing-button"
-          id="cameraFacingButton"
-          type="button"
-          aria-label="切换前后摄像头，当前为前置摄像头"
-        >
-          <span class="camera-facing-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24">
-              <path d="M7 7h3l1.3-2h3.4L16 7h1.5A2.5 2.5 0 0 1 20 9.5v7A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-7A2.5 2.5 0 0 1 6.5 7z" />
-              <path d="M9.5 13.5a2.5 2.5 0 1 0 5 0 2.5 2.5 0 0 0-5 0z" />
-              <path d="M17.5 4.5a3 3 0 0 1 3 3M20.5 4v3.5H17" />
-            </svg>
-          </span>
-          <span class="camera-facing-copy">
-            <small>CAMERA</small>
-            <strong id="cameraFacingLabel">前置镜头</strong>
-          </span>
-        </button>
-
-        <div class="camera-zoom-switcher" id="cameraZoomSwitcher" hidden>
-          <span class="camera-zoom-label">ZOOM</span>
-          <div class="camera-zoom-options" id="cameraZoomOptions" role="group" aria-label="摄像头变焦"></div>
-        </div>
-      </div>
-
       <aside class="control-dock" id="controlDock" aria-label="粒子视觉控制">
         <button
           class="dock-toggle"
@@ -93,11 +65,6 @@
           <div class="dock-heading">
             <span>PARTICLE FORM</span>
             <small>形态</small>
-          </div>
-
-          <div class="project-credit" aria-label="作品与音乐署名">
-            <span><small>ARTWORK</small><strong>骆林枫</strong></span>
-            <span><small>MUSIC</small><strong>春野杉卉 · 重逢在0.04秒</strong></span>
           </div>
 
           <div class="preset-grid" role="group" aria-label="选择粒子模型">
@@ -159,7 +126,7 @@
               <div class="swatches" role="group" aria-label="预设颜色">
                 <button type="button" data-color="#ff572b" style="--swatch: #ff572b" aria-label="朱砂橙"></button>
                 <button type="button" data-color="#ff8a3d" style="--swatch: #ff8a3d" aria-label="琥珀金"></button>
-                <button type="button" data-color="#ff7a2f" style="--swatch: #ff7a2f" aria-label="秋橙"></button>
+                <button type="button" data-color="#e9c46a" style="--swatch: #e9c46a" aria-label="银杏金"></button>
                 <button type="button" data-color="#e15b75" style="--swatch: #e15b75" aria-label="胭脂红"></button>
                 <button type="button" data-color="#4fd1b5" style="--swatch: #4fd1b5" aria-label="松石绿"></button>
               </div>
@@ -202,8 +169,7 @@
             </div>
           </div>
 
-          <p class="reset-note"><span></span> 单手张掌成云 · 双手张掌散叶 · 上下抱球聚叶</p>
-
+          <p class="reset-note"><span></span> 单手张掌成云 · 上下抱球聚叶 · 空格切换形态</p>
         </div>
       </aside>
 
@@ -211,10 +177,7 @@
 
       <section class="landing" id="landing" aria-label="开始枫映流光">
         <div class="landing-halo" aria-hidden="true"></div>
-        <div class="landing-credit" aria-label="作品与音乐署名">
-          <span><small>作品作者</small><strong>骆林枫</strong></span>
-          <span><small>音乐</small><strong>春野杉卉《重逢在0.04秒》</strong></span>
-        </div>
+        <p class="landing-credit">作者：骆林枫</p>
         <div class="landing-content">
           <span class="landing-axis" aria-hidden="true"></span>
           <p class="landing-kicker">PEOPLE PASS · LIGHT REMAINS <span></span></p>
@@ -232,13 +195,13 @@
 
           <div class="scan-state" id="scanState" aria-live="polite">
             <span class="scan-dots" aria-hidden="true"><i></i><i></i><i></i></span>
-              <span id="scanText">站到画面中央，双手掌面朝向镜头并张开五指</span>
+            <span id="scanText">站到画面中央，双手五指完全张开</span>
             <span class="scan-progress"><i id="scanProgressBar"></i></span>
           </div>
 
           <div class="landing-instructions">
             <div><span>01</span><strong>擦肩成叶</strong><small>每次路过留下光粒轮廓</small></div>
-            <div><span>02</span><strong>为相遇停留</strong><small>站到中央，掌面朝前张开五指</small></div>
+            <div><span>02</span><strong>为相遇停留</strong><small>站到中央，张开双手五指</small></div>
             <div><span>03</span><strong>开启秋夜</strong><small>双手握拳再回到封面</small></div>
           </div>
         </div>
@@ -256,7 +219,7 @@
           <small id="cameraErrorText">请允许浏览器使用摄像头后重试。</small>
         </div>
         <small id="cameraMode">MULTI-PERSON POSE</small>
-        <span id="cameraHint">站到中央 · 双手掌面朝向镜头</span>
+        <span id="cameraHint">站到中央 · 双手五指张开</span>
         <span id="handCount">0 / 2 · 0 PEOPLE</span>
       </div>
 
@@ -272,12 +235,12 @@
 
     <audio
       id="backgroundMusic"
-      src="./assets/chongfeng-0-04.mp3?v=20261129"
+      src="./assets/reunion-004.mp3"
       loop
       preload="auto"
       aria-hidden="true"
     ></audio>
 
-    <script type="module" src="./src/main.js?v=20261129-original-cloud-fall"></script>
+    <script type="module" src="./src/main.js?v=20261202-space-preset-toggle"></script>
   </body>
 </html>

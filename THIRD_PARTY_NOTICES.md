@@ -24,9 +24,4 @@ This project includes the following third-party runtime assets:
   Provided by Google MediaPipe.  
   Model source: https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite
 
-- **重逢在0.04秒 — 春野杉卉**  
-  Composer and arranger: 春野杉卉.  
-  Source: https://music.163.com/song?id=2754801762  
-  Used as background music with permission from the rights holder.
-
 The Three.js and MediaPipe files are redistributed locally so the experience can run without a network connection.
