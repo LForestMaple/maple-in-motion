@@ -1,0 +1,23 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(self), microphone=(), fullscreen=(self)
+
+/vendor/*.js
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/javascript; charset=utf-8
+
+/vendor/hand_landmarker.task
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/octet-stream
+
+/vendor/pose_landmarker_lite.task
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/octet-stream
+
+/vendor/blaze_face_short_range.tflite
+  Cache-Control: public, max-age=31536000, immutable
+  Content-Type: application/octet-stream
+
+/assets/*
+  Cache-Control: public, max-age=604800
