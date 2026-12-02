@@ -5,7 +5,7 @@ import {
   HandLandmarker,
   PoseLandmarker,
 } from "../vendor/vision_bundle.js";
-import { PoeticParticleFlow } from "./poetic-text.js?v=20261129-adaptive-text-particles";
+import { PoeticParticleFlow } from "./poetic-text.js?v=20261128-more-text-cluster-scale";
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const lerp = (from, to, amount) => from + (to - from) * amount;
@@ -15,23 +15,20 @@ const smootherstep01 = (value) => {
   const x = clamp(value, 0, 1);
   return x * x * (3 - 2 * x);
 };
-const PALM_DEPTH_REFERENCE = 0.075;
-const palmDepthRatio = (size) =>
-  Math.pow(clamp(size / PALM_DEPTH_REFERENCE, 0.45, 2.4), 1.08);
-const mapPalmProximityScale = (size) =>
-  clamp(palmDepthRatio(size), 0.45, 2.08);
-const mapOrbDepthScale = (size) =>
-  clamp(palmDepthRatio(size), 0.6, 1.62);
+const mapPalmProximityScale = (size, baseline) => {
+  const ratio = clamp(size / Math.max(0.025, baseline), 0.68, 1.42);
+  const proximity =
+    ratio <= 1
+      ? smootherstep01((ratio - 0.68) / 0.32)
+      : smootherstep01((ratio - 1) / 0.42);
+  return ratio <= 1 ? lerp(0.58, 1, proximity) : lerp(1, 1.55, proximity);
+};
 const isFiveFingerOpen = (hand) =>
   Boolean(hand) &&
   hand.openness > 0.3 &&
   hand.extensions.length === 4 &&
   hand.extensions.every((extension) => extension > 0.34) &&
   (hand.thumbExtended || hand.openness > 0.62);
-const isOpenPalmPlaneFacingCamera = (hand) =>
-  isFiveFingerOpen(hand) &&
-  Number.isFinite(hand.palmFacingScore) &&
-  hand.palmFacingScore > 0.4;
 const isSingleFingerDigitHand = (hand) => {
   if (
     !hand ||
@@ -719,13 +716,11 @@ function buildLeafField(targetCount, aspect) {
     leaves.push({
       fieldX: ((column + random()) / columns * 2 - 1) * fieldMargin,
       fieldY: ((row + random()) / rows * 2 - 1) * fieldMargin,
-      fallY: ((row + random()) / rows * 2 - 1) * fieldMargin,
-      fallDelay: 0,
       quaternion: baseQuaternion,
       size: randomBetween(0.42, 0.82) * lerp(0.68, 1.16, depth),
       z: randomBetween(-2.5, 2.3),
       phase: random() * Math.PI * 2,
-      fallSpeed: randomBetween(0.055, 0.13),
+      fallSpeed: randomBetween(0.012, 0.036),
       sway: randomBetween(0.01, 0.036),
       swaySpeed: randomBetween(0.18, 0.46),
       flutter: randomBetween(0.06, 0.22),
@@ -741,13 +736,11 @@ function buildLeafField(targetCount, aspect) {
       orbDrift: randomBetween(0.035, 0.11),
       cloud: cloudPoint,
       cloudPhase: randomBetween(0, Math.PI * 2),
-      cloudDrift: randomBetween(0.14, 0.46),
-      cloudSpread: randomBetween(0.82, 1.22),
+      cloudDrift: randomBetween(0.1, 0.34),
+      cloudSpread: randomBetween(0.86, 1.15),
       cloudSize,
       cloudFlutter: randomBetween(0.72, 1.28),
       cloudDelay: randomBetween(0, 0.34),
-      cloudFollowSpeed: randomBetween(0, 1),
-      cloudLoose: randomBetween(0.55, 1.3),
       cloudArc: randomBetween(-0.42, 0.42),
       cloudLift: randomBetween(0.04, 0.18),
     });
@@ -1542,6 +1535,8 @@ const POSE_LEG_SEGMENTS = [
   [28, 30],
   [28, 32],
 ];
+const POSE_TRACK_TTL = 950;
+const POSE_IDENTITY_BREAK_MS = 320;
 
 class PersonParticleVeil {
   constructor(canvas) {
@@ -1557,13 +1552,17 @@ class PersonParticleVeil {
     this.videoOffsetY = 0;
     this.visible = true;
     this.cleared = false;
-    this.mirrored = true;
+    this.trailBoostUntil = 0;
     this.lastFrameAt = performance.now();
     this.color = [255, 151, 93];
     this.secondaryColor = [255, 201, 139];
     const particleCount = window.matchMedia("(max-width: 820px)").matches ? 900 : 1400;
     this.poseSets = Array.from({ length: 4 }, (_, slot) => ({
       slot,
+      lastSeenAt: 0,
+      lastBodyCenterX: null,
+      lastBodyCenterY: null,
+      lastWidth: 0,
       particles: Array.from({ length: particleCount }, (_, index) => this.makeParticle(index)),
     }));
     this.resize();
@@ -1628,10 +1627,10 @@ class PersonParticleVeil {
   }
 
   mapVideoPoint(x, y) {
-    const mappedX = this.mirrored ? 1 - x : x;
+    const mirroredX = 1 - x;
     return {
       x:
-        (mappedX * this.videoWidth * this.videoScale + this.videoOffsetX) /
+        (mirroredX * this.videoWidth * this.videoScale + this.videoOffsetX) /
         this.width,
       y:
         (y * this.videoHeight * this.videoScale + this.videoOffsetY) /
@@ -1647,23 +1646,21 @@ class PersonParticleVeil {
       Math.round(passerby.g * 255),
       Math.round(passerby.b * 255),
     ];
+    const slotSeeds = ["#6f9f98", "#91a189", "#7295a1", "#9b897d"];
+    this.slotColors = slotSeeds.map((seed) => {
+      const slotColor = passerby.clone().lerp(new THREE.Color(seed), 0.22);
+      return [
+        Math.round(slotColor.r * 255),
+        Math.round(slotColor.g * 255),
+        Math.round(slotColor.b * 255),
+      ];
+    });
     const warm = color.clone().offsetHSL(0.02, 0.1, 0.24);
     this.secondaryColor = [
       Math.round(warm.r * 255),
       Math.round(warm.g * 255),
       Math.round(warm.b * 255),
     ];
-  }
-
-  setMirrored(mirrored) {
-    this.mirrored = Boolean(mirrored);
-    this.clear();
-    this.cleared = false;
-    for (const poseSet of this.poseSets) {
-      for (const particle of poseSet.particles) {
-        particle.initialized = false;
-      }
-    }
   }
 
   setVisible(visible) {
@@ -1753,35 +1750,72 @@ class PersonParticleVeil {
     const offset = pointIndex * 3;
     const mapped = this.mapVideoPoint(maskPoints[offset], maskPoints[offset + 1]);
     particle.maskEdge = maskPoints[offset + 2] > 1.5;
-    const jitter = particle.maskEdge ? 0.0007 : 0.0018;
+    const jitter = particle.maskEdge ? 0.00035 : 0.00115;
     return {
       x: mapped.x + Math.sin(time * 1.4 + particle.phase) * jitter,
       y: mapped.y + Math.cos(time * 1.2 + particle.phase) * jitter,
     };
   }
 
+  resetPoseSetParticles(poseSet) {
+    for (const particle of poseSet.particles) {
+      particle.initialized = false;
+      particle.previousX = particle.x;
+      particle.previousY = particle.y;
+    }
+  }
+
+  updatePoseSetIdentity(poseSet, pose, now) {
+    const previousSeenAt = poseSet.lastSeenAt;
+    const previousX = poseSet.lastBodyCenterX;
+    const previousY = poseSet.lastBodyCenterY;
+    const stale = Boolean(previousSeenAt) && now - previousSeenAt > POSE_IDENTITY_BREAK_MS;
+    const centerJump = previousX === null
+      ? 0
+      : Math.hypot(
+          pose.bodyCenterX - previousX,
+          pose.bodyCenterY - previousY,
+        );
+    const maximumJump = clamp(
+      0.105 + Math.max(pose.width, poseSet.lastWidth || 0) * 0.28,
+      0.13,
+      0.23,
+    );
+    if (stale || centerJump > maximumJump) {
+      this.resetPoseSetParticles(poseSet);
+      this.trailBoostUntil = now + 220;
+    }
+    poseSet.lastSeenAt = now;
+    poseSet.lastBodyCenterX = pose.bodyCenterX;
+    poseSet.lastBodyCenterY = pose.bodyCenterY;
+    poseSet.lastWidth = pose.width;
+  }
+
   renderPoseSet(
     poseSet,
-    landmarks,
-    maskPoints,
+    pose,
     primary,
     delta,
     time,
-    mirrored,
     connectionProgress,
   ) {
+    const now = performance.now();
+    this.updatePoseSetIdentity(poseSet, pose, now);
+    const { landmarks, maskPoints } = pose;
     const context = this.context;
-    const baseColor = primary ? this.secondaryColor : this.color;
-    const primaryAlpha = 0.78 + connectionProgress * 0.2;
-    context.fillStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${primary ? primaryAlpha : 0.5})`;
-    context.strokeStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${primary ? 0.24 + connectionProgress * 0.14 : 0.15})`;
-    context.lineWidth = primary ? 0.85 + connectionProgress * 0.25 : 0.65;
-    const response = 1 - Math.exp(-(primary ? 17 + connectionProgress * 4 : 12) * delta);
+    const baseColor = primary
+      ? this.secondaryColor
+      : this.slotColors?.[poseSet.slot % this.slotColors.length] || this.color;
+    const primaryAlpha = 0.76 + connectionProgress * 0.2;
+    context.fillStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${primary ? primaryAlpha : 0.64})`;
+    context.strokeStyle = `rgba(${baseColor[0]}, ${baseColor[1]}, ${baseColor[2]}, ${primary ? 0.3 + connectionProgress * 0.12 : 0.21})`;
+    context.lineWidth = primary ? 0.9 + connectionProgress * 0.2 : 0.7;
+    const response = 1 - Math.exp(-(primary ? 19 + connectionProgress * 4 : 15) * delta);
 
     for (const particle of poseSet.particles) {
       const target =
         this.pointForMaskParticle(particle, maskPoints, time) ||
-        this.pointForParticle(particle, landmarks, mirrored, time);
+        this.pointForParticle(particle, landmarks, true, time);
       if (!target) continue;
       const targetX = target.x * this.width;
       const targetY = target.y * this.height;
@@ -1808,10 +1842,10 @@ class PersonParticleVeil {
       context.fillRect(particle.x - size * 0.5, particle.y - size * 0.5, size, size);
       if (particle.maskEdge) {
         context.fillRect(
-          particle.x - size * 0.72,
-          particle.y - size * 0.72,
-          size * 1.44,
-          size * 1.44,
+          particle.x - size * 0.82,
+          particle.y - size * 0.82,
+          size * 1.64,
+          size * 1.64,
         );
       }
       if (particle.index % 31 === 0) {
@@ -1830,23 +1864,26 @@ class PersonParticleVeil {
     }
     this.cleared = false;
     const context = this.context;
-    const fade = clamp(1 - Math.exp(-3.8 * delta), 0.04, 0.18);
+    const trailBoosted = performance.now() < this.trailBoostUntil;
+    const fade = clamp(
+      1 - Math.exp(-(trailBoosted ? 8.5 : 4.25) * delta),
+      0.045,
+      trailBoosted ? 0.32 : 0.2,
+    );
     context.globalCompositeOperation = "destination-out";
     context.fillStyle = `rgba(0, 0, 0, ${fade})`;
     context.fillRect(0, 0, this.width, this.height);
-    context.globalCompositeOperation = "lighter";
+    context.globalCompositeOperation = "source-over";
 
     const livePoses = Array.isArray(poses) && poses.length ? poses : null;
     if (livePoses) {
       for (const pose of livePoses.slice(0, this.poseSets.length)) {
         this.renderPoseSet(
           this.poseSets[pose.slot],
-          pose.landmarks,
-          pose.maskPoints,
+          pose,
           pose.slot === primarySlot,
           delta,
           time,
-          true,
           connectionProgress,
         );
       }
@@ -1863,23 +1900,21 @@ class MapleExperience {
     this.personParticleCanvas = document.querySelector("#personParticleCanvas");
     this.webglAvailable = true;
     this.stage = "idle";
+    this.occludedHandGateEnabled =
+      new URL(window.location.href).searchParams.get("handGate") !== "off";
     this.preset = "single";
     this.presetTarget = 0;
     this.presetMix = 0;
     this.backgroundMode = "black";
     this.presetSettings = {
       single: { color: "#ff572b", density: 0.85, particleSize: 1.7 },
-      cluster: { color: "#ff7a2f", density: 0.6, particleSize: 1.55 },
+      cluster: { color: "#ff572b", density: 0.85, particleSize: 1.7 },
     };
     this.density = this.presetSettings.single.density;
     this.particleSize = this.presetSettings.single.particleSize;
     this.isCameraStarting = false;
     this.cameraReady = false;
     this.visionReady = false;
-    this.cameraFacing = "user";
-    this.cameraStream = null;
-    this.cameraZoomCapabilities = null;
-    this.cameraZoom = 1;
     this.video = document.querySelector("#cameraVideo");
     this.cameraBackdrop = document.querySelector("#cameraBackdrop");
     this.cameraBackdropVideo = document.querySelector("#cameraBackdropVideo");
@@ -1889,7 +1924,6 @@ class MapleExperience {
     this.musicSource = null;
     this.musicPrimed = false;
     this.musicStarting = false;
-    this.musicRunId = 0;
     this.landmarkCanvas = document.querySelector("#landmarkCanvas");
     this.landmarkContext = this.landmarkCanvas.getContext("2d");
     this.handLandmarker = null;
@@ -1898,6 +1932,17 @@ class MapleExperience {
     this.faceDetector = null;
     this.faceDetectorReady = false;
     this.poses = [];
+    this.poseTracks = Array.from({ length: 4 }, (_, slot) => ({
+      slot,
+      centerX: 0,
+      centerY: 0,
+      velocityX: 0,
+      velocityY: 0,
+      width: 0,
+      height: 0,
+      lastSeenAt: 0,
+      generation: 0,
+    }));
     this.faces = [];
     this.poseCount = 0;
     this.primaryPose = null;
@@ -1952,6 +1997,7 @@ class MapleExperience {
     this.orbCenterSmooth = new THREE.Vector2(0.5, 0.5);
     this.orbRadius = 1.4;
     this.orbRadiusTarget = 1.4;
+    this.orbPalmBaseline = 0;
     this.orbHandScale = 1;
     this.orbHandScaleTarget = 1;
     this.cloudGesture = false;
@@ -1964,9 +2010,9 @@ class MapleExperience {
     this.cloudCenterSmooth = new THREE.Vector2(0.5, 0.5);
     this.cloudCenterPrevious = new THREE.Vector2(0.5, 0.5);
     this.cloudCenterVelocity = new THREE.Vector2();
+    this.cloudHandBaseline = 0;
     this.cloudSizeScale = 1;
     this.cloudSizeScaleTarget = 1;
-    this.cloudPalmScaleSmooth = PALM_DEPTH_REFERENCE;
     this.cloudTrailSpawnDebt = 0;
     this.cloudTrailCursor = 0;
     this.cloudTrailPoints = [];
@@ -2029,10 +2075,6 @@ class MapleExperience {
     this.backgroundButtons = [...document.querySelectorAll(".background-option")];
     this.controlDock = document.querySelector("#controlDock");
     this.dockToggle = document.querySelector("#dockToggle");
-    this.cameraFacingButton = document.querySelector("#cameraFacingButton");
-    this.cameraFacingLabel = document.querySelector("#cameraFacingLabel");
-    this.cameraZoomSwitcher = document.querySelector("#cameraZoomSwitcher");
-    this.cameraZoomOptions = document.querySelector("#cameraZoomOptions");
     this.handCountOutput = document.querySelector("#handCount");
     this.cameraHintOutput = document.querySelector("#cameraHint");
     this.statusTextOutput = document.querySelector("#statusText");
@@ -2082,12 +2124,8 @@ class MapleExperience {
     this.backgroundButtons.forEach((button) => {
       button.addEventListener("click", () => this.selectBackground(button.dataset.background));
     });
-    this.cameraFacingButton.addEventListener("click", () => {
-      this.toggleCameraFacing();
-    });
     this.cameraBackdropVideo.addEventListener("loadeddata", () => this.updateCameraBackdrop());
     this.syncBackgroundControls();
-    this.syncCameraControls();
 
     this.dockToggle.addEventListener("click", () => {
       this.setControlDockCollapsed(!this.controlDock.classList.contains("is-collapsed"));
@@ -2123,6 +2161,15 @@ class MapleExperience {
     });
 
     window.addEventListener("keydown", (event) => {
+      const target = event.target;
+      const editingText =
+        target instanceof HTMLElement &&
+        (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+      if (event.code === "Space" && this.stage === "active" && !event.repeat && !editingText) {
+        event.preventDefault();
+        this.selectPreset(this.preset === "single" ? "cluster" : "single");
+        return;
+      }
       if (event.key.toLowerCase() === "r" && this.stage === "active") {
         this.resetToStandby("已重置");
       }
@@ -2220,10 +2267,6 @@ class MapleExperience {
       button.classList.toggle("is-selected", button.dataset.background === this.backgroundMode);
     });
     this.backgroundOutput.textContent = this.backgroundMode === "camera" ? "摄像头" : "纯黑";
-  }
-
-  cameraScreenX(normalizedX) {
-    return this.cameraFacing === "user" ? 1 - normalizedX : normalizedX;
   }
 
   selectBackground(mode) {
@@ -2537,6 +2580,7 @@ class MapleExperience {
     this.clusterDummy = new THREE.Object3D();
     this.clusterFlutterQuaternion = new THREE.Quaternion();
     this.clusterFlutterEuler = new THREE.Euler(0, 0, 0, "YXZ");
+    this.createCloudTrail(texture, clusterHsl.h);
     this.createFireballEffects();
   }
 
@@ -2701,7 +2745,7 @@ class MapleExperience {
     this.orbCenterSmooth.x = damp(this.orbCenterSmooth.x, this.orbCenterScreen.x, 26, delta);
     this.orbCenterSmooth.y = damp(this.orbCenterSmooth.y, this.orbCenterScreen.y, 26, delta);
     this.cloudCenterPrevious.copy(this.cloudCenterSmooth);
-    const cloudFollowRate = this.cloudGuideActive ? 54 : 28;
+    const cloudFollowRate = this.cloudGuideActive ? 34 : 22;
     this.cloudCenterSmooth.x = damp(
       this.cloudCenterSmooth.x,
       this.cloudCenterScreen.x,
@@ -2717,7 +2761,7 @@ class MapleExperience {
     this.cloudSizeScale = damp(
       this.cloudSizeScale,
       this.cloudSizeScaleTarget,
-      22,
+      12.5,
       delta,
     );
     if (delta > 0.0001) {
@@ -2740,16 +2784,11 @@ class MapleExperience {
     const halfWidth = viewWidth * 0.5;
     const halfHeight = viewHeight * 0.5;
     const glowVisibility = visibility * this.orbBlend;
-    this.orbRadius = damp(
-      this.orbRadius,
-      this.orbRadiusTarget,
-      this.orbGesture ? 17 : 10,
-      delta,
-    );
+    this.orbRadius = damp(this.orbRadius, this.orbRadiusTarget, 9.2, delta);
     this.orbHandScale = damp(
       this.orbHandScale,
       this.orbHandScaleTarget,
-      this.orbGesture ? 19 : 12,
+      12.5,
       delta,
     );
     const orbVisualRadius = this.orbRadius * this.orbHandScale;
@@ -2774,8 +2813,8 @@ class MapleExperience {
       halfHeight * 0.62,
     );
     this.fireGlow.position.set(orbCenterX, orbCenterY, 0.25);
-    this.fireGlow.scale.setScalar(orbVisualRadius * 2.55);
-    this.fireGlow.material.opacity = glowVisibility * 0.78;
+    this.fireGlow.scale.setScalar(orbVisualRadius * 3.05);
+    this.fireGlow.material.opacity = glowVisibility * 0.9;
     this.fireGlow.visible = glowVisibility > 0.01;
     this.fireEmbers.visible = glowVisibility > 0.01;
     this.fireEmberUniforms.uCenter.value.set(orbCenterX, orbCenterY, 0.12);
@@ -2783,7 +2822,13 @@ class MapleExperience {
     this.fireEmberUniforms.uIntensity.value = glowVisibility;
     this.fireEmberUniforms.uTime.value = time;
 
-    if (!this.clusterMesh.visible) return;
+    if (!this.clusterMesh.visible) {
+      if (this.cloudTrail) {
+        this.cloudTrail.visible = false;
+        this.cloudTrailUniforms.uOpacity.value = 0;
+      }
+      return;
+    }
 
     const flowing =
       this.stage === "active" &&
@@ -2799,11 +2844,6 @@ class MapleExperience {
     );
     this.leafFlowOffset +=
       delta * 1.8 * this.leafFlowBlend * this.leafMotionSpeed;
-    const fieldMotionActive =
-      this.stage === "active" &&
-      this.presetTarget > 0.5 &&
-      this.orbBlend < 0.25 &&
-      this.cloudBlend < 0.18;
     const fieldSpan = halfWidth * 2.4;
     const dummy = this.clusterDummy;
     const orbLeafScale =
@@ -2812,40 +2852,8 @@ class MapleExperience {
       lerp(0.86, 1.14, clamp((this.orbRadius - 1.15) / 1.2, 0, 1));
     for (let i = 0; i < this.clusterLeaves.length; i += 1) {
       const leaf = this.clusterLeaves[i];
-      if (!Number.isFinite(leaf.fallY)) leaf.fallY = leaf.fieldY;
-      if (fieldMotionActive) {
-        if (leaf.fallDelay > 0) {
-          leaf.fallDelay = Math.max(0, leaf.fallDelay - delta);
-        } else {
-          leaf.fallY -= delta * leaf.fallSpeed;
-          if (leaf.fallY < -1.22) {
-            leaf.fallY = randomBetween(1.08, 1.46);
-            leaf.fallDelay = randomBetween(0.35, 1.8);
-            leaf.fieldX = clamp(
-              leaf.fieldX + randomBetween(-0.12, 0.12),
-              -1.2,
-              1.2,
-            );
-            leaf.fallSpeed = randomBetween(0.055, 0.13);
-            leaf.size =
-              randomBetween(0.42, 0.82) *
-              lerp(0.68, 1.16, random());
-            leaf.z = randomBetween(-2.5, 2.3);
-            leaf.phase = random() * Math.PI * 2;
-            leaf.swaySpeed = randomBetween(0.18, 0.46);
-            leaf.spin = randomBetween(-0.28, 0.28);
-            leaf.quaternion.setFromEuler(
-              new THREE.Euler(
-                randomBetween(-0.48, 0.48),
-                randomBetween(-0.62, 0.62),
-                randomBetween(-Math.PI, Math.PI),
-                "YXZ",
-              ),
-            );
-          }
-        }
-      }
-      const fallingY = leaf.fallY;
+      const fallingY =
+        THREE.MathUtils.euclideanModulo(leaf.fieldY + time * leaf.fallSpeed + 1.2, 2.4) - 1.2;
       const naturalX =
         leaf.fieldX * halfWidth +
         Math.sin(time * leaf.swaySpeed + leaf.phase) * halfWidth * leaf.sway +
@@ -2896,43 +2904,6 @@ class MapleExperience {
       const cloudLocalZ =
         leaf.cloud.z * 1.16 +
         Math.sin(time * 0.81 + leaf.cloudPhase * 2.7) * leaf.cloudDrift * 1.65;
-      if (
-        !Number.isFinite(leaf.cloudAnchorX) ||
-        !Number.isFinite(leaf.cloudAnchorY) ||
-        this.cloudBlend < 0.012
-      ) {
-        leaf.cloudAnchorX = cloudCenterX;
-        leaf.cloudAnchorY = cloudCenterY;
-      } else {
-        const leafFollowRate = lerp(9.5, 38, leaf.cloudFollowSpeed);
-        leaf.cloudAnchorX = damp(
-          leaf.cloudAnchorX,
-          cloudCenterX,
-          leafFollowRate,
-          delta,
-        );
-        leaf.cloudAnchorY = damp(
-          leaf.cloudAnchorY,
-          cloudCenterY,
-          leafFollowRate,
-          delta,
-        );
-      }
-      const cloudMotion = clamp(
-        Math.hypot(this.cloudCenterVelocity.x, this.cloudCenterVelocity.y) *
-          9 *
-          leaf.cloudLoose,
-        0,
-        0.24,
-      );
-      const looseSwayX =
-        Math.sin(time * (0.72 + leaf.sway) + leaf.cloudPhase * 2.6) *
-        cloudMotion *
-        0.12;
-      const looseSwayY =
-        Math.cos(time * (0.61 + leaf.sway) + leaf.cloudPhase * 1.9) *
-        cloudMotion *
-        0.09;
       const ambientX = lerp(flowingX, orbX, this.orbBlend);
       const ambientY = lerp(fieldY, orbY, this.orbBlend);
       const ambientZ = lerp(fieldZ, orbZ, this.orbBlend);
@@ -2944,10 +2915,8 @@ class MapleExperience {
         ),
       );
       const cloudLayoutScale = lerp(1, this.cloudSizeScale, cloudProgress);
-      const cloudX =
-        leaf.cloudAnchorX + (cloudLocalX + looseSwayX) * cloudLayoutScale;
-      const cloudY =
-        leaf.cloudAnchorY + (cloudLocalY + looseSwayY) * cloudLayoutScale;
+      const cloudX = cloudCenterX + cloudLocalX * cloudLayoutScale;
+      const cloudY = cloudCenterY + cloudLocalY * cloudLayoutScale;
       const cloudZ = 0.12 + cloudLocalZ * cloudLayoutScale;
       const transitionArc = Math.sin(Math.PI * cloudProgress);
       const travelX = cloudX - ambientX;
@@ -2993,6 +2962,7 @@ class MapleExperience {
       this.clusterMesh.setMatrixAt(i, dummy.matrix);
     }
     this.clusterMesh.instanceMatrix.needsUpdate = true;
+    this.updateCloudTrail(delta, cloudCenterX, cloudCenterY, visibility);
   }
 
   updateCloudTrail(delta, centerX, centerY, visibility) {
@@ -3247,73 +3217,28 @@ class MapleExperience {
     }
   }
 
-  waitForMediaEvent(media, eventName, timeout = 900) {
-    return new Promise((resolve) => {
-      let timer = 0;
-      const finish = () => {
-        window.clearTimeout(timer);
-        media.removeEventListener(eventName, finish);
-        resolve();
-      };
-      media.addEventListener(eventName, finish, { once: true });
-      timer = window.setTimeout(finish, timeout);
-    });
-  }
-
-  async seekMusicToStart() {
-    if (!this.music) return;
-    this.music.pause();
-    if (this.music.readyState < HTMLMediaElement.HAVE_METADATA) {
-      await this.waitForMediaEvent(this.music, "loadedmetadata", 1200);
-    }
-    const needsSeek =
-      this.music.seeking || Math.abs(this.music.currentTime || 0) > 0.01;
-    if (needsSeek) {
-      const seeked = this.waitForMediaEvent(this.music, "seeked", 700);
-      this.music.currentTime = 0;
-      await seeked;
-    } else {
-      this.music.currentTime = 0;
-    }
-  }
-
-  async startMusic() {
+  startMusic() {
     if (!this.music || this.musicStarting) return;
     this.musicStarting = true;
-    const runId = ++this.musicRunId;
-    try {
-      const ready = await this.primeMusic();
-      if (!ready || runId !== this.musicRunId) return;
-      if (this.audioContext?.state === "suspended") {
-        await this.audioContext.resume();
-      }
-      await this.seekMusicToStart();
-      if (runId !== this.musicRunId) return;
-
-      const now = this.audioContext.currentTime;
-      this.musicGain.gain.cancelScheduledValues(now);
-      this.musicGain.gain.setValueAtTime(0, now);
-      const playPromise = this.music.play();
-      if (playPromise) await playPromise;
-      if (runId !== this.musicRunId) return;
-
-      const startedAt = this.audioContext.currentTime;
-      this.musicGain.gain.cancelScheduledValues(startedAt);
-      this.musicGain.gain.setValueAtTime(0, startedAt);
-      this.musicGain.gain.linearRampToValueAtTime(0.52, startedAt + 0.75);
-    } catch (error) {
-      console.warn("Background music could not start", error);
-    } finally {
-      if (runId === this.musicRunId) {
+    this.primeMusic()
+      .then((ready) => {
+        if (!ready) return;
+        this.music.currentTime = 0;
+        const playPromise = this.music.play();
+        if (playPromise?.catch) playPromise.catch(() => {});
+        const now = this.audioContext.currentTime;
+        this.musicGain.gain.cancelScheduledValues(now);
+        this.musicGain.gain.setValueAtTime(0, now);
+        this.musicGain.gain.linearRampToValueAtTime(0.52, now + 1.4);
+      })
+      .catch((error) => console.warn("Background music could not start", error))
+      .finally(() => {
         this.musicStarting = false;
-      }
-    }
+      });
   }
 
   stopMusic() {
     if (!this.music) return;
-    this.musicRunId += 1;
-    this.musicStarting = false;
     this.music.pause();
     this.music.currentTime = 0;
     if (this.musicGain && this.audioContext) {
@@ -3323,272 +3248,66 @@ class MapleExperience {
     }
   }
 
-  getCameraZoomStops() {
-    const zoom = this.cameraZoomCapabilities;
-    if (!zoom || !Number.isFinite(zoom.min) || !Number.isFinite(zoom.max)) {
-      return [];
-    }
-    const step = Number.isFinite(zoom.step) && zoom.step > 0 ? zoom.step : 0.1;
-    const candidates = [0.5, 1, 2, 3];
-    const stops = candidates
-      .filter((value) => value >= zoom.min - 0.001 && value <= zoom.max + 0.001)
-      .map((value) => {
-        const stepped = zoom.min + Math.round((value - zoom.min) / step) * step;
-        return Number(clamp(stepped, zoom.min, zoom.max).toFixed(2));
-      });
-    if (!stops.length) {
-      stops.push(Number(zoom.min.toFixed(2)));
-    }
-    return [...new Set(stops)].sort((a, b) => a - b);
-  }
-
-  syncCameraControls() {
-    if (!this.cameraFacingButton) return;
-    const rear = this.cameraFacing === "environment";
-    const label = rear ? "后置镜头" : "前置镜头";
-    this.cameraFacingLabel.textContent = label;
-    this.cameraFacingButton.setAttribute(
-      "aria-label",
-      `切换前后摄像头，当前为${label}`,
-    );
-    this.cameraFacingButton.disabled = this.isCameraStarting;
-
-    const stops =
-      rear && this.cameraReady && this.cameraZoomCapabilities
-        ? this.getCameraZoomStops()
-        : [];
-    if (!stops.length) {
-      this.cameraZoomSwitcher.hidden = true;
-      this.cameraZoomOptions.replaceChildren();
-      this.cameraZoomOptions.dataset.signature = "";
-      return;
-    }
-
-    this.cameraZoomSwitcher.hidden = false;
-    const signature = stops.join(",");
-    if (this.cameraZoomOptions.dataset.signature !== signature) {
-      this.cameraZoomOptions.replaceChildren(
-        ...stops.map((value) => {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "camera-zoom-option";
-          button.dataset.zoom = String(value);
-          button.textContent = `${value}x`;
-          button.setAttribute("aria-label", `${value} 倍变焦`);
-          button.addEventListener("click", () => this.applyCameraZoom(value));
-          return button;
-        }),
-      );
-      this.cameraZoomOptions.dataset.signature = signature;
-    }
-    for (const button of this.cameraZoomOptions.querySelectorAll(
-      ".camera-zoom-option",
-    )) {
-      button.classList.toggle(
-        "is-selected",
-        Math.abs(Number(button.dataset.zoom) - this.cameraZoom) < 0.03,
-      );
-    }
-  }
-
-  async applyCameraZoom(value) {
-    const track = this.cameraStream?.getVideoTracks?.()[0];
-    const zoom = this.cameraZoomCapabilities;
-    if (
-      !track ||
-      !zoom ||
-      this.cameraFacing !== "environment" ||
-      !Number.isFinite(value)
-    ) {
-      return;
-    }
-    const nextZoom = clamp(value, zoom.min, zoom.max);
-    try {
-      await track.applyConstraints({
-        advanced: [{ zoom: nextZoom }],
-      });
-      this.cameraZoom = nextZoom;
-    } catch (error) {
-      console.warn("Camera zoom could not be applied", error);
-      this.showToast("当前摄像头未接受该变焦倍率");
-    }
-    this.syncCameraControls();
-  }
-
-  async configureCameraZoom() {
-    const track = this.cameraStream?.getVideoTracks?.()[0];
-    this.cameraZoomCapabilities = null;
-    this.cameraZoom = 1;
-    if (!track || this.cameraFacing !== "environment") {
-      this.syncCameraControls();
-      return;
-    }
-    try {
-      const capabilities = track.getCapabilities?.() || {};
-      const zoom = capabilities.zoom;
-      if (
-        zoom &&
-        Number.isFinite(zoom.min) &&
-        Number.isFinite(zoom.max) &&
-        zoom.min <= zoom.max
-      ) {
-        this.cameraZoomCapabilities = zoom;
-        await this.applyCameraZoom(clamp(1, zoom.min, zoom.max));
-      }
-    } catch (error) {
-      console.warn("Camera zoom capabilities unavailable", error);
-    }
-    this.syncCameraControls();
-  }
-
-  syncCameraPresentation() {
-    const mirrored = this.cameraFacing === "user";
-    this.cameraBackdrop.classList.toggle("is-rear", !mirrored);
-    this.personParticles?.setMirrored(mirrored);
-  }
-
-  async openCameraStream(facing) {
-    if (this.isCameraStarting) return false;
+  async startCamera() {
+    if (this.isCameraStarting || this.cameraReady) return;
     if (!navigator.mediaDevices?.getUserMedia) {
-      this.showCameraError(
-        "当前页面无法调用摄像头。请使用 start.command 启动本地服务，并通过 localhost 打开。",
-      );
-      return false;
+      this.showCameraError("当前页面无法调用摄像头。请使用 start.command 启动本地服务，并通过 localhost 打开。");
+      return;
     }
 
-    const hadCamera = this.cameraReady && Boolean(this.cameraStream);
-    const previousStream = this.cameraStream;
-    let nextStream = null;
     this.isCameraStarting = true;
-    this.syncCameraControls();
     this.cameraButton.classList.add("is-loading");
-    this.cameraButton.querySelector(".button-label").textContent = hadCamera
-      ? "正在切换镜头"
-      : "正在连接";
+    this.cameraButton.querySelector(".button-label").textContent = "正在连接";
     this.scanState.classList.add("is-visible");
-    this.scanText.textContent = hadCamera
-      ? "正在切换摄像头，请稍候"
-      : "正在唤醒摄像头与多人姿态感知";
+    this.scanText.textContent = "正在唤醒摄像头与多人姿态感知";
     this.app.classList.add("has-camera");
     this.cameraError.classList.remove("is-visible");
 
     try {
-      nextStream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: {
-          facingMode: { ideal: facing },
+          facingMode: "user",
           width: { ideal: 960 },
           height: { ideal: 540 },
           frameRate: { ideal: 30, max: 30 },
         },
       });
-      this.video.srcObject = nextStream;
-      this.cameraBackdropVideo.srcObject = nextStream;
+
+      this.video.srcObject = stream;
+      this.cameraBackdropVideo.srcObject = stream;
       await new Promise((resolve) => {
         if (this.video.readyState >= 2) resolve();
         else this.video.addEventListener("loadeddata", resolve, { once: true });
       });
       await this.video.play();
       this.cameraBackdropVideo.play().catch(() => {});
-
-      const track = nextStream.getVideoTracks()[0];
-      const actualFacing = track?.getSettings?.().facingMode;
-      this.cameraStream = nextStream;
-      this.cameraFacing =
-        actualFacing === "environment" || actualFacing === "user"
-          ? actualFacing
-          : facing;
-      previousStream?.getTracks().forEach((oldTrack) => oldTrack.stop());
       this.cameraReady = true;
-      this.hands = [];
-      this.poses = [];
-      this.faces = [];
-      this.primaryPose = null;
-      this.primaryFace = null;
-      this.lastDetectionAt = 0;
-      this.lastPoseSeenAt = 0;
-      this.lastFaceSeenAt = 0;
-      this.lastVideoTime = -1;
       this.resizeLandmarkCanvas();
-      this.syncCameraPresentation();
       this.updateCameraBackdrop();
-      await this.configureCameraZoom();
       document.querySelector("#cameraMode").textContent = "INITIALIZING AI";
 
-      if (!this.visionReady) {
-        await this.initHandLandmarker();
-        this.visionReady = true;
-      }
+      await this.initHandLandmarker();
+      this.visionReady = true;
       document.querySelector("#cameraMode").textContent = "MULTI-PERSON POSE";
-      document.querySelector("#cameraHint").textContent =
-        this.cameraFacing === "environment"
-          ? "后置镜头 · 站到中央让全身进入画面"
-          : "站到中央 · 双手掌面朝向镜头";
+      document.querySelector("#cameraHint").textContent = "站到中央 · 双手五指张开";
       this.cameraButton.classList.remove("is-loading");
-      this.cameraButton.querySelector(".button-label").textContent =
-        "等待启动手势";
-      this.scanText.textContent = this.cameraFacing === "environment"
-        ? "后置镜头已连接，请让双手掌面朝向镜头"
-        : "站到画面中央，双手掌面朝向镜头并完全张开";
+      this.cameraButton.querySelector(".button-label").textContent = "等待启动手势";
+      this.scanText.textContent = "站到画面中央，双手五指完全张开";
       this.scanState.classList.add("is-visible");
-      if (hadCamera) this.showToast("摄像头已切换");
-      return true;
     } catch (error) {
       console.error(error);
-      nextStream?.getTracks().forEach((track) => track.stop());
-      this.video.srcObject = previousStream;
-      this.cameraBackdropVideo.srcObject = previousStream;
-      if (hadCamera && previousStream) {
-        this.cameraReady = true;
-        this.cameraButton.classList.remove("is-loading");
-        this.cameraButton.querySelector(".button-label").textContent =
-          "等待启动手势";
-        this.scanText.textContent = "镜头切换失败，已保留当前画面";
-        this.showToast("镜头切换失败，已保留当前画面");
-      } else {
-        this.cameraReady = false;
-        this.cameraButton.classList.remove("is-loading");
-        this.cameraButton.querySelector(".button-label").textContent =
-          "重新连接摄像头";
-        const permissionDenied =
-          error?.name === "NotAllowedError" ||
-          error?.name === "PermissionDeniedError";
-        this.showCameraError(
-          permissionDenied
-            ? "摄像头权限被拒绝，请在浏览器网站设置中允许后重试。"
-            : "请检查摄像头是否被其他应用占用，并确认页面通过 localhost 打开。",
-        );
-      }
-      return false;
-    } finally {
       this.isCameraStarting = false;
-      this.syncCameraControls();
-    }
-  }
-
-  async toggleCameraFacing() {
-    if (this.isCameraStarting) return;
-    const nextFacing =
-      this.cameraFacing === "user" ? "environment" : "user";
-    if (!this.cameraReady) {
-      this.cameraFacing = nextFacing;
-      this.cameraZoomCapabilities = null;
-      this.cameraZoom = 1;
-      this.syncCameraPresentation();
-      this.syncCameraControls();
-      this.showToast(
-        nextFacing === "environment"
-          ? "已选择后置镜头，启用摄像头后生效"
-          : "已选择前置镜头",
+      this.cameraButton.classList.remove("is-loading");
+      this.cameraButton.querySelector(".button-label").textContent = "重新连接摄像头";
+      const permissionDenied =
+        error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
+      this.showCameraError(
+        permissionDenied
+          ? "摄像头权限被拒绝，请在浏览器网站设置中允许后重试。"
+          : "请检查摄像头是否被其他应用占用，并确认页面通过 localhost 打开。",
       );
-      return;
     }
-    await this.openCameraStream(nextFacing);
-  }
-
-  async startCamera() {
-    if (this.isCameraStarting || this.cameraReady) return;
-    await this.openCameraStream(this.cameraFacing);
   }
 
   async initHandLandmarker() {
@@ -3775,15 +3494,16 @@ class MapleExperience {
     this.digitCount = 0;
     this.digitCandidate = 0;
     this.orbGesture = false;
+    this.orbPalmBaseline = 0;
     this.orbHandScale = 1;
     this.orbHandScaleTarget = 1;
     this.cloudGesture = false;
     this.cloudGestureCandidate = null;
     this.cloudGuideActive = false;
     this.cloudBlend = 0;
+    this.cloudHandBaseline = 0;
     this.cloudSizeScale = 1;
     this.cloudSizeScaleTarget = 1;
-    this.cloudPalmScaleSmooth = PALM_DEPTH_REFERENCE;
     this.cloudTrailSpawnDebt = 0;
     if (this.cloudTrail) {
       this.cloudTrail.visible = false;
@@ -3805,8 +3525,8 @@ class MapleExperience {
     document.querySelector("#statusText").textContent = "等待开始";
     this.scanState.classList.add("is-visible");
     this.scanText.textContent = this.cameraReady
-      ? "回到画面中央，再次露出完整掌面"
-      : "站到画面中央，双手掌面朝向镜头并完全张开";
+      ? "回到画面中央，再次张开双手五指"
+      : "站到画面中央，双手五指完全张开";
     if (this.cameraReady) {
       this.cameraButton.querySelector(".button-label").textContent = "等待启动手势";
     }
@@ -3890,7 +3610,7 @@ class MapleExperience {
     try {
       const result = detector.detectForVideo(this.video, timestamp);
       const segmentationMasks = result.segmentationMasks || [];
-      const poses = result.landmarks
+      const detectedPoses = result.landmarks
         .map((landmarks, slot) => {
           const pose = this.analyzePose(landmarks, slot);
           if (pose && segmentationEnabled) {
@@ -3900,6 +3620,13 @@ class MapleExperience {
         })
         .filter(Boolean);
       segmentationMasks.forEach((mask) => mask.close?.());
+      const poses = this.assignStablePoseSlots(
+        detectedPoses,
+        this.lastPoseDetectionAt,
+      );
+      for (const pose of poses) {
+        pose.maskPoints = this.separatePoseMaskPoints(pose, poses);
+      }
       this.poses = poses;
       this.poseCount = poses.length;
       if (poses.length) {
@@ -3919,6 +3646,138 @@ class MapleExperience {
         this.lastPoseErrorAt = now;
       }
     }
+  }
+
+  assignStablePoseSlots(poses, measuredAt) {
+    if (!poses.length) return [];
+    const tracks = this.poseTracks;
+    const matches = [];
+
+    poses.forEach((pose, poseIndex) => {
+      tracks.forEach((track, trackIndex) => {
+        if (!track.lastSeenAt || measuredAt - track.lastSeenAt > POSE_TRACK_TTL) return;
+        const elapsed = clamp((measuredAt - track.lastSeenAt) / 1000, 0.03, 0.65);
+        const predictedX = track.centerX + clamp(track.velocityX * elapsed, -0.16, 0.16);
+        const predictedY = track.centerY + clamp(track.velocityY * elapsed, -0.12, 0.12);
+        const centerDistance = Math.hypot(
+          pose.bodyCenterX - predictedX,
+          pose.bodyCenterY - predictedY,
+        );
+        const maximumDistance = clamp(
+          0.12 + Math.max(pose.width, track.width) * 0.52,
+          0.2,
+          0.43,
+        );
+        const sizeChange = Math.abs(Math.log(
+          Math.max(0.025, pose.height) / Math.max(0.025, track.height || pose.height),
+        ));
+        if (centerDistance > maximumDistance || sizeChange > 0.48) return;
+        matches.push({
+          poseIndex,
+          trackIndex,
+          score: centerDistance / maximumDistance + sizeChange * 0.55,
+        });
+      });
+    });
+
+    matches.sort((a, b) => a.score - b.score);
+    const assignedPoses = new Map();
+    const assignedTracks = new Set();
+    for (const match of matches) {
+      if (assignedPoses.has(match.poseIndex) || assignedTracks.has(match.trackIndex)) continue;
+      assignedPoses.set(match.poseIndex, match.trackIndex);
+      assignedTracks.add(match.trackIndex);
+    }
+
+    poses.forEach((pose, poseIndex) => {
+      if (assignedPoses.has(poseIndex)) return;
+      let freeTrackIndex = -1;
+      let oldestSeenAt = Infinity;
+      tracks.forEach((track, trackIndex) => {
+        if (assignedTracks.has(trackIndex)) return;
+        if (track.lastSeenAt < oldestSeenAt) {
+          oldestSeenAt = track.lastSeenAt;
+          freeTrackIndex = trackIndex;
+        }
+      });
+      if (freeTrackIndex >= 0) {
+        assignedPoses.set(poseIndex, freeTrackIndex);
+        assignedTracks.add(freeTrackIndex);
+      }
+    });
+
+    poses.forEach((pose, poseIndex) => {
+      const trackIndex = assignedPoses.get(poseIndex);
+      if (trackIndex === undefined) return;
+      const track = tracks[trackIndex];
+      const elapsed = Math.max(0.03, (measuredAt - (track.lastSeenAt || measuredAt - 140)) / 1000);
+      const reusedIdentity = !track.lastSeenAt || measuredAt - track.lastSeenAt > POSE_TRACK_TTL;
+      if (reusedIdentity) track.generation += 1;
+      const rawVelocityX = (pose.bodyCenterX - track.centerX) / elapsed;
+      const rawVelocityY = (pose.bodyCenterY - track.centerY) / elapsed;
+      if (reusedIdentity) {
+        track.velocityX = 0;
+        track.velocityY = 0;
+      } else {
+        track.velocityX = lerp(track.velocityX || 0, rawVelocityX, 0.42);
+        track.velocityY = lerp(track.velocityY || 0, rawVelocityY, 0.42);
+      }
+      track.centerX = pose.bodyCenterX;
+      track.centerY = pose.bodyCenterY;
+      track.width = pose.width;
+      track.height = pose.height;
+      track.lastSeenAt = measuredAt;
+      pose.detectorSlot = pose.slot;
+      pose.slot = track.slot;
+      pose.trackGeneration = track.generation;
+    });
+
+    return poses
+      .filter((pose) => Number.isInteger(pose.slot))
+      .sort((a, b) => a.slot - b.slot);
+  }
+
+  separatePoseMaskPoints(pose, poses) {
+    if (!pose.maskPoints?.length || poses.length < 2) return pose.maskPoints;
+    const nearbyPoses = poses.filter(
+      (other) =>
+        other !== pose &&
+        Math.hypot(
+          other.bodyCenterX - pose.bodyCenterX,
+          other.bodyCenterY - pose.bodyCenterY,
+        ) < Math.max(0.32, (pose.width + other.width) * 0.62),
+    );
+    if (!nearbyPoses.length) return pose.maskPoints;
+
+    const filtered = new Float32Array(pose.maskPoints.length);
+    let writeIndex = 0;
+    for (let index = 0; index < pose.maskPoints.length; index += 3) {
+      const mapped = this.personParticles.mapVideoPoint(
+        pose.maskPoints[index],
+        pose.maskPoints[index + 1],
+      );
+      const poseDistance = Math.hypot(
+        (mapped.x - pose.bodyCenterX) / Math.max(0.075, pose.width * 0.36),
+        (mapped.y - pose.bodyCenterY) / Math.max(0.11, pose.height * 0.56),
+      );
+      let ownedByPose = true;
+      for (const other of nearbyPoses) {
+        const otherDistance = Math.hypot(
+          (mapped.x - other.bodyCenterX) / Math.max(0.075, other.width * 0.36),
+          (mapped.y - other.bodyCenterY) / Math.max(0.11, other.height * 0.56),
+        );
+        if (otherDistance < 0.92 && otherDistance + 0.13 < poseDistance) {
+          ownedByPose = false;
+          break;
+        }
+      }
+      if (!ownedByPose) continue;
+      filtered[writeIndex] = pose.maskPoints[index];
+      filtered[writeIndex + 1] = pose.maskPoints[index + 1];
+      filtered[writeIndex + 2] = pose.maskPoints[index + 2];
+      writeIndex += 3;
+    }
+    return writeIndex > 240 ? filtered.slice(0, writeIndex) : pose.maskPoints;
   }
 
   samplePoseMask(mask) {
@@ -3975,7 +3834,7 @@ class MapleExperience {
   analyzePose(landmarks, slot) {
     if (!landmarks?.length) return null;
     const points = landmarks.map((landmark) => ({
-      x: this.cameraScreenX(landmark.x),
+      x: 1 - landmark.x,
       y: landmark.y,
       visibility: landmark.visibility ?? 1,
     }));
@@ -4086,7 +3945,14 @@ class MapleExperience {
         .map((hand) => {
           const x = clamp(hand.x + (hand.velocityX || 0) * frameDelta * 0.72, 0, 1);
           const y = clamp(hand.y + (hand.velocityY || 0) * frameDelta * 0.72, 0, 1);
-          return { ...hand, x, y, screenX: x };
+          return {
+            ...hand,
+            x,
+            y,
+            screenX: x,
+            gestureEligible: false,
+            completeness: Math.min(0.52, hand.completeness || 0),
+          };
         });
     }
     if (!previousHands.length) {
@@ -4146,6 +4012,7 @@ class MapleExperience {
       const pinchAlpha = 1 - Math.exp(-lerp(34, 48, response) * frameDelta);
       const palmScaleAlpha = 1 - Math.exp(-lerp(24, 42, response) * frameDelta);
       const rotationAlpha = 1 - Math.exp(-lerp(20, 32, response) * frameDelta);
+      const completenessAlpha = 1 - Math.exp(-25 * frameDelta);
       const leadTime = response * frameDelta * 0.82;
       const targetX = clamp(
         hand.x + clamp(velocityX * leadTime, -0.022, 0.022),
@@ -4159,6 +4026,11 @@ class MapleExperience {
       );
       const x = lerp(previous.x, targetX, positionAlpha);
       const y = lerp(previous.y, targetY, positionAlpha);
+      const completeness = lerp(
+        previous.completeness ?? hand.completeness,
+        hand.completeness,
+        completenessAlpha,
+      );
       return {
         ...hand,
         x,
@@ -4177,12 +4049,9 @@ class MapleExperience {
           hand.palmScale,
           palmScaleAlpha,
         ),
-        palmFacingScore: lerp(
-          previous.palmFacingScore ?? hand.palmFacingScore,
-          hand.palmFacingScore,
-          opennessAlpha,
-        ),
         orientation: previous.orientation.clone().slerp(hand.orientation, rotationAlpha),
+        completeness,
+        gestureEligible: hand.gestureEligible,
       };
     });
 
@@ -4191,7 +4060,14 @@ class MapleExperience {
       const hand = entry.hand;
       const x = clamp(hand.x + (hand.velocityX || 0) * frameDelta * 0.72, 0, 1);
       const y = clamp(hand.y + (hand.velocityY || 0) * frameDelta * 0.72, 0, 1);
-      smoothedHands.push({ ...hand, x, y, screenX: x });
+      smoothedHands.push({
+        ...hand,
+        x,
+        y,
+        screenX: x,
+        gestureEligible: false,
+        completeness: Math.min(0.52, hand.completeness || 0),
+      });
     }
     return smoothedHands;
   }
@@ -4220,7 +4096,7 @@ class MapleExperience {
             width,
             height,
             area: width * height,
-            centerX: this.cameraScreenX(centerX),
+            centerX: 1 - centerX,
             centerY,
             top: box.originY / videoHeight,
             bottom: (box.originY + box.height) / videoHeight,
@@ -4278,7 +4154,7 @@ class MapleExperience {
       const wrists = [15, 16, 19, 20]
         .map((index) => this.primaryPose.landmarks[index])
         .filter(Boolean)
-        .map((landmark) => ({ x: this.cameraScreenX(landmark.x), y: landmark.y }));
+        .map((landmark) => ({ x: 1 - landmark.x, y: landmark.y }));
       return hands.filter((hand) => {
         const nearestWrist = wrists.reduce(
           (nearest, wrist) => Math.min(nearest, distance2D(hand, wrist)),
@@ -4354,12 +4230,7 @@ class MapleExperience {
       },
       { x: 0, y: 0 },
     );
-    const toWorldPoint = (point) =>
-      new THREE.Vector3(
-        this.cameraScreenX(point.x),
-        1 - point.y,
-        -point.z,
-      );
+    const toWorldPoint = (point) => new THREE.Vector3(1 - point.x, 1 - point.y, -point.z);
     const wristWorld = toWorldPoint(landmarks[0]);
     const indexMcpWorld = toWorldPoint(landmarks[5]);
     const pinkyMcpWorld = toWorldPoint(landmarks[17]);
@@ -4392,11 +4263,107 @@ class MapleExperience {
       averageTipRadius < 1.02 &&
       thumbIndexDistance / palmSize < 0.78;
     const handedness = result.handedness?.[index]?.[0]?.categoryName || "Unknown";
-    const palmFacingScore = Math.abs(normal.z);
+    const minimumX = Math.min(...landmarks.map((point) => point.x));
+    const maximumX = Math.max(...landmarks.map((point) => point.x));
+    const minimumY = Math.min(...landmarks.map((point) => point.y));
+    const maximumY = Math.max(...landmarks.map((point) => point.y));
+    const frameClearance = Math.min(
+      minimumX,
+      1 - maximumX,
+      minimumY,
+      1 - maximumY,
+    );
+    const frameCompleteness = smootherstep01(
+      clamp((frameClearance - 0.003) / 0.022, 0, 1),
+    );
+    const palmPolygon = [0, 5, 9, 13, 17];
+    let palmArea = 0;
+    for (let pointIndex = 0; pointIndex < palmPolygon.length; pointIndex += 1) {
+      const current = landmarks[palmPolygon[pointIndex]];
+      const next = landmarks[palmPolygon[(pointIndex + 1) % palmPolygon.length]];
+      palmArea += current.x * next.y - next.x * current.y;
+    }
+    palmArea = Math.abs(palmArea) * 0.5;
+    const palmAreaScore = smootherstep01(
+      clamp(
+        (palmArea / Math.max(0.0001, palmSize * palmSize) - 0.28) / 0.82,
+        0,
+        1,
+      ),
+    );
+    const fingerChains = [
+      [5, 6, 7, 8],
+      [9, 10, 11, 12],
+      [13, 14, 15, 16],
+      [17, 18, 19, 20],
+    ];
+    const chainLengths = fingerChains.flatMap((chain) =>
+      chain.slice(1).map((pointIndex, chainIndex) =>
+        distance2D(landmarks[chain[chainIndex]], landmarks[pointIndex]),
+      ),
+    );
+    const shortestChainSegment = Math.min(...chainLengths);
+    const longestChainSegment = Math.max(...chainLengths);
+    const anatomyScore = clamp(
+      palmAreaScore * 0.58 +
+        smootherstep01(
+          clamp(
+            (shortestChainSegment / Math.max(0.001, palmSize) - 0.035) / 0.12,
+            0,
+            1,
+          ),
+        ) *
+          0.3 +
+        smootherstep01(
+          clamp(
+            (3.1 - longestChainSegment / Math.max(0.001, palmSize)) / 1.4,
+            0,
+            1,
+          ),
+        ) *
+          0.12,
+      0,
+      1,
+    );
+    const declaredConfidenceValues = landmarks
+      .map((landmark) => {
+        const candidates = [landmark.visibility, landmark.presence].filter(
+          (value) => Number.isFinite(value),
+        );
+        return candidates.length ? Math.max(...candidates) : null;
+      })
+      .filter((value) => value !== null);
+    const confidenceAvailable =
+      declaredConfidenceValues.length >= 12 &&
+      declaredConfidenceValues.some((value) => value > 0.001);
+    const confidenceValues = confidenceAvailable ? declaredConfidenceValues : [];
+    const averageLandmarkConfidence = confidenceAvailable
+      ? confidenceValues.reduce((total, value) => total + value, 0) /
+        confidenceValues.length
+      : 1;
+    const wellObservedLandmarks = confidenceValues.filter((value) => value >= 0.34).length;
+    const landmarkConfidenceScore = confidenceAvailable
+      ? clamp((averageLandmarkConfidence - 0.2) / 0.62, 0, 1) *
+        clamp(wellObservedLandmarks / 18, 0, 1)
+      : 1;
+    const completeness = confidenceAvailable
+      ? clamp(
+          frameCompleteness * 0.34 +
+            anatomyScore * 0.24 +
+            landmarkConfidenceScore * 0.42,
+          0,
+          1,
+        )
+      : clamp(frameCompleteness * 0.58 + anatomyScore * 0.42, 0, 1);
+    const frameComplete = frameClearance >= -0.008;
+    const anatomyComplete = palmAreaScore > 0.08 && shortestChainSegment > palmSize * 0.012;
+    const confidenceComplete =
+      !confidenceAvailable || averageLandmarkConfidence > 0.1;
+    const gestureEligible = frameComplete && confidenceComplete;
 
     return {
       landmarks,
-      x: this.cameraScreenX(palmCenter.x),
+      x: 1 - palmCenter.x,
       y: palmCenter.y,
       openness,
       pinchOpenness,
@@ -4408,9 +4375,12 @@ class MapleExperience {
       thumbExtended,
       orientation,
       handedness,
-      palmFacingScore,
-      screenX: this.cameraScreenX(palmCenter.x),
+      screenX: 1 - palmCenter.x,
       palmScale: apparentPalmSize,
+      completeness,
+      frameClearance,
+      landmarkConfidence: averageLandmarkConfidence,
+      gestureEligible,
     };
   }
 
@@ -4448,24 +4418,31 @@ class MapleExperience {
     const connections = HandLandmarker.HAND_CONNECTIONS;
     sorted.forEach((hand, handIndex) => {
       const accent = sorted.length > 1 && handIndex === 0 ? "#7ce0c0" : "#ff9d66";
+      const gestureEligible = hand.gestureEligible !== false;
       ctx.lineWidth = Math.max(1, width * 0.005);
-      ctx.strokeStyle = "rgba(255, 169, 112, 0.45)";
+      ctx.strokeStyle = gestureEligible
+        ? "rgba(255, 169, 112, 0.45)"
+        : "rgba(188, 180, 173, 0.2)";
       ctx.beginPath();
       for (const connection of connections) {
         const from = hand.landmarks[connection.start];
         const to = hand.landmarks[connection.end];
-        ctx.moveTo(this.cameraScreenX(from.x) * width, from.y * height);
-        ctx.lineTo(this.cameraScreenX(to.x) * width, to.y * height);
+        ctx.moveTo((1 - from.x) * width, from.y * height);
+        ctx.lineTo((1 - to.x) * width, to.y * height);
       }
       ctx.stroke();
 
       for (let i = 0; i < hand.landmarks.length; i += 1) {
         const point = hand.landmarks[i];
-        const x = this.cameraScreenX(point.x) * width;
+        const x = (1 - point.x) * width;
         const y = point.y * height;
         ctx.beginPath();
         ctx.arc(x, y, Math.max(1.3, width * 0.0065), 0, Math.PI * 2);
-        ctx.fillStyle = i === 4 || i === 8 ? accent : "rgba(255, 226, 201, 0.7)";
+        ctx.fillStyle = gestureEligible
+          ? i === 4 || i === 8
+            ? accent
+            : "rgba(255, 226, 201, 0.7)"
+          : "rgba(188, 180, 173, 0.3)";
         ctx.fill();
       }
     });
@@ -4523,6 +4500,7 @@ class MapleExperience {
     ) {
       this.orbGesture = false;
       this.orbGestureCandidate = null;
+      this.orbPalmBaseline = 0;
       this.orbHandScaleTarget = 1;
       return;
     }
@@ -4537,7 +4515,7 @@ class MapleExperience {
       second.openness > 0.075 &&
       !first.fist &&
       !second.fist &&
-      pairSpan < 0.78;
+      pairSpan < 0.62;
     this.orbCenterScreen.set((first.x + second.x) * 0.5, (first.y + second.y) * 0.5);
     const now = performance.now();
     const requestGesture = (desired, hold = 68) => {
@@ -4557,45 +4535,43 @@ class MapleExperience {
     };
 
     if (!bothReady) {
+      this.orbPalmBaseline = 0;
       this.orbHandScaleTarget = 1;
       requestGesture(false, 90);
       return;
     }
     const averagePalmScale =
       ((first.palmScale || 0) + (second.palmScale || 0)) * 0.5;
-    this.orbHandScaleTarget = mapOrbDepthScale(averagePalmScale);
-    const verticalThreshold = this.orbGesture ? 0.025 : 0.05;
-    const verticalRatio = this.orbGesture ? 0.3 : 0.88;
+    if (this.orbPalmBaseline <= 0) {
+      this.orbPalmBaseline = Math.max(0.025, averagePalmScale);
+    }
+    this.orbHandScaleTarget = mapPalmProximityScale(
+      averagePalmScale,
+      this.orbPalmBaseline,
+    );
+    const verticalThreshold = this.orbGesture ? 0.04 : 0.05;
+    const verticalRatio = this.orbGesture ? 0.72 : 0.88;
     const clearlyVertical =
       dy > verticalThreshold && dy > dx * verticalRatio;
-    const clearlyHorizontal =
-      dx > Math.max(0.11, dy * 1.42) && dy < 0.16;
+    const clearlyHorizontal = dx > 0.086 && dx > dy * 1.03;
     if (clearlyVertical) requestGesture(true);
     else if (clearlyHorizontal) {
       requestGesture(false);
+      this.orbPalmBaseline = 0;
       this.orbHandScaleTarget = 1;
     } else this.orbGestureCandidate = null;
-    const videoAspect =
-      this.video.videoWidth > 0 && this.video.videoHeight > 0
-        ? this.video.videoWidth / this.video.videoHeight
-        : window.innerWidth / Math.max(1, window.innerHeight);
-    const visualGapHeight = Math.hypot(dx * videoAspect, dy);
-    const viewHeight =
-      2 *
-      Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5)) *
-      this.camera.position.z;
-    this.orbRadiusTarget = clamp(
-      visualGapHeight * viewHeight * 0.57,
-      0.32,
-      2.6,
+    const pairSpanProgress = smootherstep01(
+      clamp((pairSpan - 0.07) / 0.28, 0, 1),
     );
+    this.orbRadiusTarget = lerp(1.15, 2.35, pairSpanProgress);
   }
 
-  updateCloudGesture(recentHands, delta) {
+  updateCloudGesture(recentHands) {
     if (this.preset !== "cluster" || this.stage !== "active") {
       this.cloudGesture = false;
       this.cloudGestureCandidate = null;
       this.cloudGuideActive = false;
+      this.cloudHandBaseline = 0;
       this.cloudSizeScaleTarget = 1;
       return;
     }
@@ -4611,6 +4587,7 @@ class MapleExperience {
       this.cloudGesture = false;
       this.cloudGestureCandidate = null;
       this.cloudGuideActive = false;
+      this.cloudHandBaseline = 0;
       this.cloudSizeScaleTarget = 1;
       return;
     }
@@ -4618,14 +4595,12 @@ class MapleExperience {
       this.cloudGestureLastReadyAt = now;
       this.cloudCenterScreen.set(cloudHand.x, cloudHand.y);
       this.cloudGuideActive = true;
-      this.cloudPalmScaleSmooth = damp(
-        this.cloudPalmScaleSmooth,
-        cloudHand.palmScale || PALM_DEPTH_REFERENCE,
-        18,
-        delta,
-      );
+      if (this.cloudHandBaseline <= 0) {
+        this.cloudHandBaseline = Math.max(0.025, cloudHand.palmScale || 0);
+      }
       this.cloudSizeScaleTarget = mapPalmProximityScale(
-        this.cloudPalmScaleSmooth,
+        cloudHand.palmScale,
+        this.cloudHandBaseline,
       );
     } else {
       this.cloudGuideActive = false;
@@ -4635,6 +4610,9 @@ class MapleExperience {
     if (!ready) {
       if (this.cloudGesture && now - this.cloudGestureLastReadyAt >= 145) {
         this.cloudGesture = false;
+      }
+      if (!this.cloudGesture) {
+        this.cloudHandBaseline = 0;
       }
       this.cloudGestureCandidate = null;
       return;
@@ -4652,10 +4630,29 @@ class MapleExperience {
   }
 
   updateGestureState(delta, now) {
-    const recentHands = now - this.lastDetectionAt < 220 ? this.hands : [];
-    const handCount = recentHands.length;
-    const sorted = [...recentHands].sort((a, b) => a.screenX - b.screenX);
-    this.handCountOutput.textContent = `${handCount} / 2 · ${this.poseCount} PEOPLE`;
+    const trackedHands = now - this.lastDetectionAt < 220 ? this.hands : [];
+    const eligibleHands = this.occludedHandGateEnabled
+      ? trackedHands.filter((hand) => hand.gestureEligible)
+      : trackedHands;
+    const bestCompleteness = trackedHands.reduce(
+      (best, hand) => Math.max(best, hand.completeness || 0),
+      0,
+    );
+    const fallbackHands = trackedHands.filter(
+      (hand) => (hand.completeness || 0) >= Math.max(0.18, bestCompleteness - 0.14),
+    );
+    const gestureHands = eligibleHands.length
+      ? eligibleHands
+      : fallbackHands;
+    const ignoredHands = trackedHands.filter((hand) => !gestureHands.includes(hand));
+    const handCount = gestureHands.length;
+    const sorted = [...gestureHands].sort((a, b) => a.screenX - b.screenX);
+    const ignoredHandLabel = ignoredHands
+      .map((hand) => hand.handedness === "Right" ? "右手" : hand.handedness === "Left" ? "左手" : "一侧手")
+      .join("、");
+    this.handCountOutput.textContent = ignoredHands.length
+      ? `${handCount} 有效 / ${trackedHands.length} 识别 · ${this.poseCount} PEOPLE`
+      : `${handCount} / 2 · ${this.poseCount} PEOPLE`;
 
     if (this.stage !== "active") {
       this.autoRotateTarget = false;
@@ -4665,11 +4662,8 @@ class MapleExperience {
       if (this.cameraReady && this.visionReady) {
         const targetState = this.evaluatePrimaryPerson(now);
         const bothHandsFullyOpen =
-          recentHands.length === 2 && recentHands.every(isFiveFingerOpen);
-        const bothHandsPalmFacing =
-          bothHandsFullyOpen &&
-          recentHands.every(isOpenPalmPlaneFacingCamera);
-        this.activationOpenHandGrace = bothHandsPalmFacing
+          gestureHands.length === 2 && gestureHands.every(isFiveFingerOpen);
+        this.activationOpenHandGrace = bothHandsFullyOpen
           ? 0.26
           : Math.max(0, this.activationOpenHandGrace - delta);
         if (targetState.ready && this.activationPoseSlot !== this.primaryPose.slot) {
@@ -4680,10 +4674,10 @@ class MapleExperience {
         }
         const canActivate =
           targetState.ready &&
-          (bothHandsPalmFacing || this.activationOpenHandGrace > 0) &&
+          (bothHandsFullyOpen || this.activationOpenHandGrace > 0) &&
           this.resetCooldown <= 0;
         const bridgingDetectionGap =
-          targetState.ready && !bothHandsPalmFacing && this.activationOpenHandGrace > 0;
+          targetState.ready && !bothHandsFullyOpen && this.activationOpenHandGrace > 0;
         this.activationHold = clamp(
           this.activationHold +
             delta * (canActivate ? 1 : bridgingDetectionGap ? -0.25 : -2.4),
@@ -4695,21 +4689,19 @@ class MapleExperience {
         this.scanState.classList.add("is-visible");
         if (progress > 0.02) {
           this.scanText.textContent =
-            progress > 0.62
-              ? "掌面与五指已确认，正在唤醒光叶"
-              : "启动手势确认中，请保持掌面朝向镜头";
+            progress > 0.62 ? "中央人物与双手五指已确认，正在唤醒光叶" : "启动手势确认中，请保持双手张开";
           this.scanState.classList.toggle("is-ready", canActivate && progress > 0.45);
         } else if (!targetState.ready) {
           this.scanText.textContent = targetState.reason;
           this.scanState.classList.remove("is-ready");
-        } else if (recentHands.length < 2) {
+        } else if (ignoredHands.length) {
+          this.scanText.textContent = `${ignoredHandLabel}未完整可见，暂不参与启动手势`;
+          this.scanState.classList.remove("is-ready");
+        } else if (handCount < 2) {
           this.scanText.textContent = "中央人物已锁定，请同时伸出双手";
           this.scanState.classList.remove("is-ready");
         } else if (!bothHandsFullyOpen) {
-          this.scanText.textContent = "请让双手掌面朝向镜头，五指完全张开";
-          this.scanState.classList.remove("is-ready");
-        } else if (!bothHandsPalmFacing) {
-          this.scanText.textContent = "请将掌心或手背朝向镜头，避免侧掌";
+          this.scanText.textContent = "请让双手五指全部伸直并完全张开";
           this.scanState.classList.remove("is-ready");
         } else {
           this.scanText.textContent = "保持中央占位，停留片刻即可启动";
@@ -4718,29 +4710,29 @@ class MapleExperience {
         this.cameraHintOutput.textContent =
           !targetState.ready
             ? targetState.reason
-            : bothHandsPalmFacing
-              ? `${this.poseCount} 人追踪 · 掌面启动手势确认中`
-              : bothHandsFullyOpen
-                ? "中央人物已锁定 · 请将掌面朝向镜头"
-                : "中央人物已锁定 · 请张开双手五指并露出完整掌面";
+            : ignoredHands.length
+              ? `${ignoredHandLabel}被遮挡 · 已暂时忽略`
+            : bothHandsFullyOpen
+              ? `${this.poseCount} 人追踪 · 启动手势确认中`
+              : "中央人物已锁定 · 请张开双手五指";
         if (progress >= 1) this.enterActive();
       }
       return;
     }
 
-    if (recentHands.length) this.lastHandSeen = now;
+    if (gestureHands.length) this.lastHandSeen = now;
     this.rotationTargetQuaternion.copy(this.idleRotationQuaternion);
     this.targetLeafMotionSpeed = 1;
     this.targetParticleMotionSpeed = 1;
-    this.updateDigitGesture(recentHands, now);
-    this.updateCloudGesture(recentHands, delta);
-    this.updateOrbGesture(recentHands);
+    this.updateDigitGesture(gestureHands, now);
+    this.updateCloudGesture(gestureHands);
+    this.updateOrbGesture(gestureHands);
     const autoRotateThreshold = this.autoRotateTarget ? 0.2 : 0.31;
     this.autoRotateTarget =
-      recentHands.length >= 2 &&
-      recentHands.every((hand) => hand.openness > autoRotateThreshold);
+      gestureHands.length >= 2 &&
+      gestureHands.every((hand) => hand.openness > autoRotateThreshold);
 
-    if (recentHands.length >= 2) {
+    if (gestureHands.length >= 2) {
       const scaleHand = sorted[0];
       const handDistance = distance2D(sorted[0], sorted[sorted.length - 1]);
       const gesture = smootherstep01(scaleHand.pinchOpenness);
@@ -4788,8 +4780,8 @@ class MapleExperience {
         this.statusTextOutput.textContent = "左手捏合 · 右手翻掌";
         this.cameraHintOutput.textContent = "右手伸指 1–3 · 粒子飞舞重构数字";
       }
-    } else if (recentHands.length === 1) {
-      const hand = recentHands[0];
+    } else if (gestureHands.length === 1) {
+      const hand = gestureHands[0];
       const gesture = smootherstep01(hand.pinchOpenness);
       const minimumScale =
         this.preset === "single" ? this.singleMinModelScale : this.minModelScale;
@@ -4812,6 +4804,10 @@ class MapleExperience {
             "右手伸指 1–3 聚字 · 捏合调整纵深";
         }
       }
+      if (ignoredHands.length) {
+        this.cameraHintOutput.textContent =
+          `${ignoredHandLabel}未完整可见 · 已忽略 · 剩余单手继续控制`;
+      }
     } else if (now - this.lastHandSeen > 480) {
       this.targetScale = 0.9 + Math.sin(this.frameTime * 0.55) * 0.016;
       this.targetSpread = 0.012;
@@ -4820,7 +4816,7 @@ class MapleExperience {
     }
 
     const fistTriggered =
-      recentHands.length >= 2 &&
+      gestureHands.length >= 2 &&
       Boolean(sorted[0]?.fist) &&
       Boolean(sorted[sorted.length - 1]?.fist);
     this.fistHold = clamp(this.fistHold + delta * (fistTriggered ? 1 : -3), 0, 0.23);

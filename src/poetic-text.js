@@ -7,20 +7,7 @@ const smootherstep = (value) => {
 
 const FEATURED_QUOTE = "枫叶红时，总多离别";
 
-const WARM_WHISPERS = [
-  "离别是今晚的康桥。",
-  "山水一程有幸相逢。",
-  "海内存知己，天涯若比邻。",
-  "今天一切顺利吗？",
-  "看完展一起吃饭吧。",
-  "再见。",
-  "我很想你。",
-  "顺顺利利。",
-  "期待下次见面。",
-];
-
 const QUOTES = [
-  ...WARM_WHISPERS,
   "相遇是风里的回声",
   "离别不是终点",
   "一眼惊鸿，半生风雪",
@@ -47,6 +34,7 @@ const GREETINGS = [
   "嗨",
   "遇见你真好",
   "很高兴遇见你",
+  "HELLO AGAIN",
 ];
 
 const randomBetween = (min, max) => min + Math.random() * (max - min);
@@ -67,16 +55,12 @@ export class PoeticParticleFlow {
     this.maskContext = this.maskCanvas.getContext("2d", { willReadFrequently: true });
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.mobile = window.matchMedia("(max-width: 820px)").matches;
-    this.maxTrailParticles = this.mobile ? 220 : 380;
-    this.desiredEntities = this.mobile ? 10 : 15;
-    this.fontSize = this.mobile ? 18 : 22;
-    this.warmWhisperCursor = Math.floor(Math.random() * WARM_WHISPERS.length);
-    this.spatialCursor = Math.floor(Math.random() * 12);
+    this.maxTrailParticles = this.mobile ? 110 : 190;
+    this.desiredEntities = this.mobile ? 5 : 7;
+    this.fontSize = this.mobile ? 17 : 21;
     this.resize();
     for (let index = 0; index < this.desiredEntities; index += 1) {
-      this.entities.push(
-        this.makeEntity(index < Math.ceil(this.desiredEntities * 0.65)),
-      );
+      this.entities.push(this.makeEntity(index < this.desiredEntities - 2));
       const entity = this.entities[this.entities.length - 1];
       entity.age = Math.random() * entity.life * 0.62;
     }
@@ -99,13 +83,13 @@ export class PoeticParticleFlow {
 
   buildGlyph(character) {
     if (this.glyphCache.has(character)) return this.glyphCache.get(character);
-    const size = Math.round(this.fontSize * 1.78);
+    const size = Math.round(this.fontSize * 1.62);
     this.maskCanvas.width = size;
     this.maskCanvas.height = size;
     const context = this.maskContext;
     context.clearRect(0, 0, size, size);
     context.fillStyle = "#fff";
-    context.font = `650 ${this.fontSize}px "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif`;
+    context.font = `600 ${this.fontSize}px "PingFang SC", "Hiragino Sans GB", "Heiti SC", sans-serif`;
     context.textAlign = "center";
     context.textBaseline = "middle";
     context.fillText(character, size * 0.5, size * 0.52);
@@ -136,7 +120,7 @@ export class PoeticParticleFlow {
         });
       }
     }
-    const targetCount = Math.min(this.mobile ? 260 : 340, raw.length);
+    const targetCount = Math.min(this.mobile ? 150 : 210, raw.length);
     const points = [];
     for (let index = 0; index < targetCount; index += 1) {
       points.push(raw[Math.floor((index / targetCount) * raw.length)]);
@@ -145,17 +129,14 @@ export class PoeticParticleFlow {
     return points;
   }
 
-  buildQuote(quote, pointsPerGlyph = this.mobile ? 150 : 210) {
+  buildQuote(quote) {
     const characters = [...quote.replace(/[，。,.!?！？\s]/g, "")];
     const stepY = this.fontSize * 1.18;
     const points = [];
     characters.forEach((character, index) => {
       const glyph = this.buildGlyph(character);
       const offsetY = index * stepY;
-      const targetCount = Math.min(pointsPerGlyph, glyph.length);
-      for (let pointIndex = 0; pointIndex < targetCount; pointIndex += 1) {
-        const point =
-          glyph[Math.floor((pointIndex / Math.max(1, targetCount)) * glyph.length)];
+      glyph.forEach((point) => {
         points.push({
           x: point.x,
           y: point.y + offsetY,
@@ -166,7 +147,7 @@ export class PoeticParticleFlow {
           dissolveDistance: point.dissolveDistance,
           dissolveDelay: point.dissolveDelay,
         });
-      }
+      });
     });
     return {
       points,
@@ -174,97 +155,33 @@ export class PoeticParticleFlow {
     };
   }
 
-  getParticleProfile(quote, scale, featured) {
-    const characterCount = [
-      ...quote.replace(/[，。,.!?！？\s]/g, ""),
-    ].length;
-    const lengthDensity = clamp(0.7 + characterCount * 0.045, 0.78, 1.14);
-    const sizeDensity = clamp(1.14 - (scale - 0.7) * 0.18, 0.92, 1.08);
-    const basePoints = this.mobile ? 150 : 210;
-    const pointsPerGlyph = Math.round(
-      basePoints *
-        lengthDensity *
-        sizeDensity *
-        (featured ? 1.06 : 1),
-    );
-    const particleRadiusScale = clamp(
-      (0.93 + characterCount * 0.009) *
-        (0.92 + sizeDensity * 0.12),
-      0.92,
-      1.08,
-    );
-    return {
-      characterCount,
-      pointsPerGlyph,
-      particleRadiusScale,
-      alphaScale: clamp(0.94 + characterCount * 0.009, 0.96, 1.06),
-    };
-  }
-
-  findSpawnPosition(mask, scale) {
-    const blockHeight = mask.height * scale;
-    const maxY = Math.max(30, this.height - blockHeight - 30);
-    const columns = this.mobile
-      ? [0.12, 0.37, 0.63, 0.88]
-      : [0.1, 0.28, 0.5, 0.72, 0.9];
-    const bands = this.mobile
-      ? [
-          [0.06, 0.24],
-          [0.37, 0.58],
-          [0.66, 0.84],
-        ]
-      : [
-          [0.05, 0.22],
-          [0.31, 0.54],
-          [0.61, 0.84],
-        ];
-    const candidates = [];
-
-    for (const column of columns) {
-      for (const [minRatio, maxRatio] of bands) {
-        const x = clamp(
-          column * this.width + randomBetween(-26, 26),
-          24,
-          this.width - 24,
-        );
-        const y = clamp(
-          randomBetween(minRatio, maxRatio) * maxY,
-          18,
-          maxY,
-        );
-        const distance = this.entities.reduce((nearest, entity) => {
-          const entityHeight = entity.mask.height * entity.scale;
-          const deltaX =
-            (x + mask.points[0]?.x * scale - entity.x) / this.width;
-          const deltaY =
-            (y + blockHeight * 0.5 - (entity.y + entityHeight * 0.5)) /
-            this.height;
-          return Math.min(nearest, Math.hypot(deltaX, deltaY));
-        }, Number.POSITIVE_INFINITY);
-        candidates.push({
-          x,
-          y,
-          score: distance + randomBetween(0, 0.055),
-        });
+  findSpawnX(direction) {
+    const clearance = this.mobile ? 48 : 64;
+    const inset = this.mobile ? 22 : 34;
+    let bestX = randomBetween(inset, Math.max(inset, this.width - inset));
+    let bestDistance = -1;
+    for (let attempt = 0; attempt < 14; attempt += 1) {
+      let candidate = randomBetween(inset, Math.max(inset, this.width - inset));
+      const centreLeft = this.width * 0.42;
+      const centreRight = this.width * 0.58;
+      if (candidate > centreLeft && candidate < centreRight) {
+        candidate =
+          Math.random() < 0.5
+            ? centreLeft - clearance
+            : centreRight + clearance;
+        candidate = clamp(candidate, inset, this.width - inset);
+      }
+      const distance = this.entities.reduce(
+        (nearest, entity) => Math.min(nearest, Math.abs(entity.x - candidate)),
+        Number.POSITIVE_INFINITY,
+      );
+      if (distance >= clearance) return candidate;
+      if (distance > bestDistance) {
+        bestDistance = distance;
+        bestX = candidate;
       }
     }
-
-    candidates.sort((a, b) => b.score - a.score);
-    this.spatialCursor += 1;
-    return candidates[0];
-  }
-
-  findEdgeY(mask, scale) {
-    const maxY = Math.max(30, this.height - mask.height * scale - 30);
-    const band = this.spatialCursor % 3;
-    this.spatialCursor += 1;
-    const ranges = [
-      [0.06, 0.24],
-      [0.34, 0.56],
-      [0.63, 0.84],
-    ];
-    const [minRatio, maxRatio] = ranges[band];
-    return clamp(randomBetween(minRatio, maxRatio) * maxY, 18, maxY);
+    return bestX;
   }
 
   chooseQuote() {
@@ -278,19 +195,6 @@ export class PoeticParticleFlow {
     ) {
       return FEATURED_QUOTE;
     }
-    const warmWhisperCount = this.entities.filter((entity) =>
-      WARM_WHISPERS.includes(entity.quote),
-    ).length;
-    const targetWarmWhisperCount = this.mobile ? 2 : 3;
-    if (
-      warmWhisperCount < targetWarmWhisperCount ||
-      Math.random() < 0.2
-    ) {
-      const quote =
-        WARM_WHISPERS[this.warmWhisperCursor % WARM_WHISPERS.length];
-      this.warmWhisperCursor += 1;
-      return quote;
-    }
     const hasGreeting = this.entities.some((entity) => entity.greeting);
     if (!hasGreeting || Math.random() < 0.24) {
       return pick(GREETINGS);
@@ -303,13 +207,7 @@ export class PoeticParticleFlow {
     const featured = quote === FEATURED_QUOTE;
     const greeting = GREETINGS.includes(quote);
     const shouldStartInside = startInside || featured;
-    const characterCount = [
-      ...quote.replace(/[，。,.!?！？\s]/g, ""),
-    ].length;
-    const estimatedHeight = Math.max(
-      this.fontSize * 1.18,
-      characterCount * this.fontSize * 1.18,
-    );
+    const mask = this.buildQuote(quote);
     const direction = Math.random() < 0.5 ? -1 : 1;
     const life = featured ? randomBetween(11, 17) : randomBetween(8.5, 15);
     const dissolveDuration = featured
@@ -319,8 +217,7 @@ export class PoeticParticleFlow {
       ? randomBetween(0.3, 0.4)
       : randomBetween(0.22, 0.32);
     const sizeBand = Math.random();
-    const largeStatement = !featured && Math.random() < 0.24;
-    let scale = this.mobile
+    const scale = this.mobile
       ? sizeBand < 0.34
         ? randomBetween(0.72, 0.9)
         : sizeBand < 0.76
@@ -331,43 +228,24 @@ export class PoeticParticleFlow {
         : sizeBand < 0.72
           ? randomBetween(0.96, 1.18)
           : randomBetween(1.28, 1.46);
-    if (largeStatement) {
-      scale = this.mobile
-        ? randomBetween(1.32, 1.62)
-        : randomBetween(1.46, 1.9);
-    }
-    scale = Math.min(
-      scale,
-      Math.max(0.62, (this.height * 0.66) / Math.max(1, estimatedHeight)),
-    );
-    const particleProfile = this.getParticleProfile(quote, scale, featured);
-    const mask = this.buildQuote(quote, particleProfile.pointsPerGlyph);
     const minX = 24;
     const maxX = Math.max(minX, this.width - 24);
     const featuredOnLeft = Math.random() < 0.5;
-    const featuredX = shouldStartInside
+    const startX = shouldStartInside
       ? featured
         ? featuredOnLeft
           ? randomBetween(this.width * 0.16, this.width * 0.34)
           : randomBetween(this.width * 0.66, this.width * 0.84)
-        : null
+        : this.findSpawnX(direction)
       : direction > 0
         ? -34
         : this.width + 34;
-    const placement =
-      shouldStartInside && !featured
-        ? this.findSpawnPosition(mask, scale)
-        : null;
-    const startX = featured ? featuredX : placement?.x ?? featuredX;
     const maxY = Math.max(30, this.height - mask.height * scale - 26);
-    const startY = featured
-      ? randomBetween(
-          Math.min(42, maxY),
-          Math.max(Math.min(42, maxY), Math.min(maxY, this.height * 0.54)),
-        )
-      : shouldStartInside
-        ? placement?.y ?? 42
-        : this.findEdgeY(mask, scale);
+    const featuredYMin = Math.min(42, maxY);
+    const featuredYMax = Math.max(
+      featuredYMin,
+      Math.min(maxY, this.height * 0.54),
+    );
     return {
       quote,
       featured,
@@ -376,24 +254,19 @@ export class PoeticParticleFlow {
       scale,
       direction,
       speed:
-        randomBetween(18, 36) *
-        (largeStatement ? 0.74 : 1) *
-        (this.reducedMotion ? 0.24 : 1) *
-        (this.mobile ? 0.8 : 1),
+        randomBetween(18, 36) * (this.reducedMotion ? 0.24 : 1) * (this.mobile ? 0.8 : 1),
       x: clamp(startX, -40, this.width + 40),
-      y: startY,
+      y: featured
+        ? randomBetween(featuredYMin, featuredYMax)
+        : randomBetween(Math.min(42, maxY), Math.max(42, maxY)),
       driftY: randomBetween(-2.2, 2.2),
       wavelength: randomBetween(28, 60),
       phase: Math.random() * Math.PI * 2,
       age: 0,
       life,
       dissolveDuration,
-      maxAlpha: maxAlpha * particleProfile.alphaScale,
-      particleRadiusScale: particleProfile.particleRadiusScale,
-      pointsPerGlyph: particleProfile.pointsPerGlyph,
-      characterCount: particleProfile.characterCount,
+      maxAlpha,
       insideStart: shouldStartInside,
-      largeStatement,
       xMin: minX,
       xMax: maxX,
       trailAccumulator: Math.random(),
@@ -541,10 +414,8 @@ export class PoeticParticleFlow {
       const coreColor = warm ? "255, 178, 116" : "255, 226, 198";
       const glowColor = warm ? "255, 126, 74" : "255, 181, 132";
       const size =
-        (0.94 + point.tone * 0.7 + (point.edge ? 0.28 : 0)) *
-        (entity.featured ? 1.06 : 1) *
-        (entity.largeStatement ? 1.08 : 1) *
-        entity.particleRadiusScale;
+        (0.78 + point.tone * 0.62 + (point.edge ? 0.18 : 0)) *
+        (entity.featured ? 1.06 : 1);
       const glowSize = size * (1.7 + point.tone * 0.35);
       context.fillStyle = `rgba(${glowColor}, ${alpha * (point.edge ? 0.075 : 0.04)})`;
       context.fillRect(
@@ -572,7 +443,7 @@ export class PoeticParticleFlow {
     this.drawTrailParticles(delta);
     this.entities = this.entities.filter((entity) => this.drawEntity(entity, delta));
     while (this.entities.length < this.desiredEntities) {
-      const startInside = Math.random() < (this.entities.length ? 0.54 : 0.78);
+      const startInside = Math.random() < (this.entities.length ? 0.38 : 0.7);
       this.entities.push(this.makeEntity(startInside));
     }
     context.globalCompositeOperation = "source-over";
