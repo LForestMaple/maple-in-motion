@@ -55,9 +55,12 @@ export class PoeticParticleFlow {
     this.maskContext = this.maskCanvas.getContext("2d", { willReadFrequently: true });
     this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.mobile = window.matchMedia("(max-width: 820px)").matches;
-    this.maxTrailParticles = this.mobile ? 110 : 190;
-    this.desiredEntities = this.mobile ? 5 : 7;
+    this.maxTrailParticles = this.mobile ? 150 : 240;
+    this.desiredEntities = this.mobile ? 7 : 10;
     this.fontSize = this.mobile ? 17 : 21;
+    this.referenceViewportArea = 0;
+    this.viewportScale = 1;
+    this.viewportScaleTarget = 1;
     this.resize();
     for (let index = 0; index < this.desiredEntities; index += 1) {
       this.entities.push(this.makeEntity(index < this.desiredEntities - 2));
@@ -69,6 +72,13 @@ export class PoeticParticleFlow {
   resize() {
     this.width = Math.max(1, window.innerWidth);
     this.height = Math.max(1, window.innerHeight);
+    const viewportArea = this.width * this.height;
+    if (!this.referenceViewportArea) this.referenceViewportArea = viewportArea;
+    this.viewportScaleTarget = clamp(
+      Math.sqrt(viewportArea / this.referenceViewportArea),
+      0.92,
+      1.5,
+    );
     this.dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
@@ -217,7 +227,7 @@ export class PoeticParticleFlow {
       ? randomBetween(0.3, 0.4)
       : randomBetween(0.22, 0.32);
     const sizeBand = Math.random();
-    const scale = this.mobile
+    const baseScale = this.mobile
       ? sizeBand < 0.34
         ? randomBetween(0.72, 0.9)
         : sizeBand < 0.76
@@ -228,6 +238,7 @@ export class PoeticParticleFlow {
         : sizeBand < 0.72
           ? randomBetween(0.96, 1.18)
           : randomBetween(1.28, 1.46);
+    const scale = baseScale * this.viewportScale;
     const minX = 24;
     const maxX = Math.max(minX, this.width - 24);
     const featuredOnLeft = Math.random() < 0.5;
@@ -252,6 +263,7 @@ export class PoeticParticleFlow {
       greeting,
       mask,
       scale,
+      baseScale,
       direction,
       speed:
         randomBetween(18, 36) * (this.reducedMotion ? 0.24 : 1) * (this.mobile ? 0.8 : 1),
@@ -275,6 +287,7 @@ export class PoeticParticleFlow {
   }
 
   emitTrailParticles(entity, baseX, baseY, delta) {
+    const entityScale = entity.baseScale * this.viewportScale;
     const rate = (entity.featured ? 9 : 6) * (this.reducedMotion ? 0.2 : 1);
     entity.trailAccumulator += delta * rate;
     const count = Math.min(2, Math.floor(entity.trailAccumulator));
@@ -291,11 +304,11 @@ export class PoeticParticleFlow {
       this.trailParticles.push({
         x:
           baseX +
-          point.x * entity.scale +
+          point.x * entityScale +
           Math.sin(entity.age * 0.88 + point.phase) * 0.32,
         y:
           baseY +
-          point.y * entity.scale +
+          point.y * entityScale +
           Math.cos(entity.age * 0.68 + point.phase) * 0.28,
         vx:
           -entity.direction * randomBetween(11, 27) +
@@ -370,7 +383,8 @@ export class PoeticParticleFlow {
     const centreFade =
       0.82 + Math.sin(entity.age * 0.72 + entity.phase) * 0.05;
     const context = this.context;
-    const blockHeight = entity.mask.height * entity.scale;
+    const entityScale = entity.baseScale * this.viewportScale;
+    const blockHeight = entity.mask.height * entityScale;
     const baseX =
       entity.x + Math.sin(entity.age * 0.34 + entity.phase) * entity.wavelength * 0.16;
     const baseY = clamp(
@@ -398,15 +412,15 @@ export class PoeticParticleFlow {
       const scatter =
         delayedDissolve *
         point.dissolveDistance *
-        entity.scale;
+        entityScale;
       const x =
         baseX +
-        point.x * entity.scale +
+        point.x * entityScale +
         Math.sin(entity.age * 0.88 + point.phase) * 0.32 +
         Math.cos(point.dissolveAngle) * scatter;
       const y =
         baseY +
-        point.y * entity.scale +
+        point.y * entityScale +
         Math.cos(entity.age * 0.68 + point.phase) * 0.28 +
         Math.sin(point.dissolveAngle) * scatter -
         delayedDissolve * 4;
@@ -437,6 +451,12 @@ export class PoeticParticleFlow {
 
   update(delta) {
     if (!this.active) return;
+    const scaleEase = 1 - Math.exp(-5.5 * delta);
+    this.viewportScale = lerp(
+      this.viewportScale,
+      this.viewportScaleTarget,
+      scaleEase,
+    );
     const context = this.context;
     context.clearRect(0, 0, this.width, this.height);
     context.globalCompositeOperation = "lighter";
