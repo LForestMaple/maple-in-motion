@@ -5,7 +5,7 @@ import {
   HandLandmarker,
   PoseLandmarker,
 } from "../vendor/vision_bundle.js";
-import { PoeticParticleFlow } from "./poetic-text.js?v=20261128-more-text-cluster-scale";
+import { PoeticParticleFlow } from "./poetic-text.js?v=20261204-fullscreen-text-density";
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const lerp = (from, to, amount) => from + (to - from) * amount;
@@ -716,11 +716,13 @@ function buildLeafField(targetCount, aspect) {
     leaves.push({
       fieldX: ((column + random()) / columns * 2 - 1) * fieldMargin,
       fieldY: ((row + random()) / rows * 2 - 1) * fieldMargin,
+      fallY: ((row + random()) / rows * 2 - 1) * fieldMargin,
+      fallDelay: 0,
       quaternion: baseQuaternion,
       size: randomBetween(0.42, 0.82) * lerp(0.68, 1.16, depth),
       z: randomBetween(-2.5, 2.3),
       phase: random() * Math.PI * 2,
-      fallSpeed: randomBetween(0.012, 0.036),
+      fallSpeed: randomBetween(0.055, 0.13),
       sway: randomBetween(0.01, 0.036),
       swaySpeed: randomBetween(0.18, 0.46),
       flutter: randomBetween(0.06, 0.22),
@@ -2844,6 +2846,11 @@ class MapleExperience {
     );
     this.leafFlowOffset +=
       delta * 1.8 * this.leafFlowBlend * this.leafMotionSpeed;
+    const fieldMotionActive =
+      this.stage === "active" &&
+      this.presetTarget > 0.5 &&
+      this.orbBlend < 0.25 &&
+      this.cloudBlend < 0.18;
     const fieldSpan = halfWidth * 2.4;
     const dummy = this.clusterDummy;
     const orbLeafScale =
@@ -2852,8 +2859,40 @@ class MapleExperience {
       lerp(0.86, 1.14, clamp((this.orbRadius - 1.15) / 1.2, 0, 1));
     for (let i = 0; i < this.clusterLeaves.length; i += 1) {
       const leaf = this.clusterLeaves[i];
-      const fallingY =
-        THREE.MathUtils.euclideanModulo(leaf.fieldY + time * leaf.fallSpeed + 1.2, 2.4) - 1.2;
+      if (!Number.isFinite(leaf.fallY)) leaf.fallY = leaf.fieldY;
+      if (fieldMotionActive) {
+        if (leaf.fallDelay > 0) {
+          leaf.fallDelay = Math.max(0, leaf.fallDelay - delta);
+        } else {
+          leaf.fallY -= delta * leaf.fallSpeed;
+          if (leaf.fallY < -1.22) {
+            leaf.fallY = randomBetween(1.08, 1.46);
+            leaf.fallDelay = randomBetween(0.35, 1.8);
+            leaf.fieldX = clamp(
+              leaf.fieldX + randomBetween(-0.12, 0.12),
+              -1.2,
+              1.2,
+            );
+            leaf.fallSpeed = randomBetween(0.055, 0.13);
+            leaf.size =
+              randomBetween(0.42, 0.82) *
+              lerp(0.68, 1.16, random());
+            leaf.z = randomBetween(-2.5, 2.3);
+            leaf.phase = random() * Math.PI * 2;
+            leaf.swaySpeed = randomBetween(0.18, 0.46);
+            leaf.spin = randomBetween(-0.28, 0.28);
+            leaf.quaternion.setFromEuler(
+              new THREE.Euler(
+                randomBetween(-0.48, 0.48),
+                randomBetween(-0.62, 0.62),
+                randomBetween(-Math.PI, Math.PI),
+                "YXZ",
+              ),
+            );
+          }
+        }
+      }
+      const fallingY = leaf.fallY;
       const naturalX =
         leaf.fieldX * halfWidth +
         Math.sin(time * leaf.swaySpeed + leaf.phase) * halfWidth * leaf.sway +
