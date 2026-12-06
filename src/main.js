@@ -286,8 +286,8 @@ class LeafReferenceModel {
   static async load(url) {
     const image = new Image();
     image.decoding = "async";
-    image.src = url;
-    if (image.decode) await image.decode();
+    const loaded = new Promise((resolve, reject) => {       image.onload = resolve;       image.onerror = () => reject(new Error("Unable to load image: " + url));     });     image.src = url;     await loaded;
+    if (image.decode) await image.decode().catch((error) => console.warn("Image decode failed after load; using the loaded bitmap.", error));
     else {
       await new Promise((resolve, reject) => {
         image.onload = resolve;
