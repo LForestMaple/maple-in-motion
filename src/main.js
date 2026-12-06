@@ -1938,6 +1938,8 @@ class MapleExperience {
     this.poseReady = false;
     this.cameraStream = null;
     this.visionFilesetPromise = null;
+    this.handLandmarkerPromise = null;
+    this.handModelBufferPromise = null;
     this.supportVisionPromise = null;
     this.video = document.querySelector("#cameraVideo");
     this.cameraBackdrop = document.querySelector("#cameraBackdrop");
@@ -3313,7 +3315,20 @@ class MapleExperience {
   }
 
   async startCamera() {
-    if (this.isCameraStarting || this.cameraReady) return;
+    if (this.isCameraStarting) return;
+    if (this.cameraReady) {
+      if (!this.visionReady) {
+        await this.initializeHandVision();
+      } else if (!this.poseReady) {
+        this.initSupportingVision().catch((error) => {
+          console.error("Support vision retry failed", error);
+          this.cameraButton.classList.remove("is-loading");
+          this.cameraButton.querySelector(".button-label").textContent = "重试多人姿态";
+          this.showToast("多人姿态尚未就绪；摄像头和手势识别仍可使用。");
+        });
+      }
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       this.showCameraError("当前页面无法调用摄像头。请使用 start.command 启动本地服务，并通过 localhost 打开。");
       return;
@@ -3354,6 +3369,8 @@ class MapleExperience {
       }
 
       this.cameraStream = stream;
+      const handModelWarmup = this.initHandLandmarker();
+      handModelWarmup.catch(() => {});
       this.video.srcObject = stream;
       this.cameraBackdropVideo.srcObject = stream;
       stream.getVideoTracks().forEach((track) => {
@@ -3378,19 +3395,7 @@ class MapleExperience {
       this.scanState.classList.add("is-visible");
 
       await new Promise((resolve) => requestAnimationFrame(resolve));
-
-      await this.withTimeout(
-        this.initHandLandmarker(),
-        24000,
-        "HAND_MODEL_TIMEOUT",
-      );
-      this.visionReady = true;
-      this.refreshCameraVisionStatus();
-      this.initSupportingVision().catch((error) => {
-        console.error("Support vision initialization failed", error);
-        this.stopCameraStream();
-        this.showCameraError("多人姿态模型加载失败，请重新点击摄像头重试。");
-      });
+      await this.initializeHandVision(handModelWarmup);
     } catch (error) {
       console.error(error);
       if (stream) stream.getTracks().forEach((track) => track.stop());
@@ -3503,26 +3508,93 @@ class MapleExperience {
     }
   }
 
+  async initializeHandVision(handModelPromise = null) {
+    if (!this.cameraReady || this.isCameraStarting || this.visionReady) return;
+    this.isCameraStarting = true;
+    this.cameraButton.classList.add("is-loading");
+    this.refreshCameraVisionStatus();
+    try {
+      await this.withTimeout(
+        handModelPromise || this.initHandLandmarker(),
+        120000,
+        "HAND_MODEL_TIMEOUT",
+      );
+      this.visionReady = true;
+      this.refreshCameraVisionStatus();
+      this.initSupportingVision().catch((error) => {
+        console.error("Support vision initialization failed", error);
+        this.isCameraStarting = false;
+        this.cameraButton.classList.remove("is-loading");
+        this.cameraButton.querySelector(".button-label").textContent = "重试多人姿态";
+        this.showToast("多人姿态尚未就绪；摄像头和手势识别仍可使用。");
+      });
+    } catch (error) {
+      console.error("Hand model initialization failed", error);
+      this.cameraButton.classList.remove("is-loading");
+      this.cameraButton.querySelector(".button-label").textContent = "重试手势识别";
+      document.querySelector("#cameraMode").textContent = "CAMERA READY · HAND AI RETRY";
+      document.querySelector("#cameraHint").textContent = "摄像头画面已开启 · 点击按钮重试手势识别";
+      this.scanText.textContent = "摄像头已连接，手势模型仍在准备，可点击重试";
+      this.scanState.classList.add("is-visible");
+      this.showToast(
+        error?.code === "HAND_MODEL_TIMEOUT"
+          ? "手势模型首次加载较慢；摄像头画面保持开启，可点击重试。"
+          : "手势模型加载失败；摄像头画面保持开启，可点击重试。",
+      );
+    } finally {
+      this.isCameraStarting = false;
+    }
+  }
+
   async initHandLandmarker() {
-    if (this.handLandmarker) return;
-    const vision = await this.getVisionFileset();
-    const modelPath = new URL("../vendor/hand_landmarker.task", import.meta.url).href;
-    const options = {
-      baseOptions: {
-        modelAssetPath: modelPath,
-        delegate: "GPU",
-      },
-      runningMode: "VIDEO",
-      numHands: 2,
-      minHandDetectionConfidence: 0.4,
-      minHandPresenceConfidence: 0.4,
-      minTrackingConfidence: 0.36,
-    };
-    this.handLandmarker = await this.createVisionTask(
-      (taskOptions) => HandLandmarker.createFromOptions(vision, taskOptions),
-      options,
-      "Hand landmarker",
-    );
+    if (this.handLandmarker) return this.handLandmarker;
+    if (this.handLandmarkerPromise) return this.handLandmarkerPromise;
+    this.handLandmarkerPromise = (async () => {
+      const modelPath = new URL("../vendor/hand_landmarker.task", import.meta.url).href;
+      const [vision, modelBuffer] = await Promise.all([
+        this.getVisionFileset(),
+        this.getHandModelBuffer(modelPath),
+      ]);
+      const options = {
+        baseOptions: {
+          modelAssetBuffer: modelBuffer,
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numHands: 2,
+        minHandDetectionConfidence: 0.4,
+        minHandPresenceConfidence: 0.4,
+        minTrackingConfidence: 0.36,
+      };
+      this.handLandmarker = await this.createVisionTask(
+        (taskOptions) => HandLandmarker.createFromOptions(vision, taskOptions),
+        options,
+        "Hand landmarker",
+      );
+      return this.handLandmarker;
+    })().catch((error) => {
+      this.handLandmarkerPromise = null;
+      throw error;
+    });
+    return this.handLandmarkerPromise;
+  }
+
+  getHandModelBuffer(modelPath) {
+    if (!this.handModelBufferPromise) {
+      this.handModelBufferPromise = fetch(modelPath, { cache: "force-cache" })
+        .then((response) => {
+          if (!response.ok) {
+            throw new Error(`HAND_MODEL_HTTP_${response.status}`);
+          }
+          return response.arrayBuffer();
+        })
+        .then((buffer) => new Uint8Array(buffer))
+        .catch((error) => {
+          this.handModelBufferPromise = null;
+          throw error;
+        });
+    }
+    return this.handModelBufferPromise;
   }
 
   refreshCameraVisionStatus() {
