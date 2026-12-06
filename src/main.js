@@ -47,9 +47,27 @@ const isSingleFingerDigitHand = (hand) => {
     pinky < 0.24
   );
 };
+const isThreeFingerDigitHand = (hand) => {
+  if (
+    !hand ||
+    hand.fingerCount !== 3 ||
+    hand.extendedFingerCount !== 3 ||
+    hand.thumbExtended
+  ) {
+    return false;
+  }
+  const [index, middle, ring, pinky] = hand.extensions;
+  return (
+    index > 0.58 &&
+    middle > 0.52 &&
+    ring > 0.52 &&
+    pinky < 0.24
+  );
+};
 const distance2D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const distance3D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const ACTIVATION_DURATION = 1.5;
+const BACKGROUND_MUSIC_GAIN = 1.25;
 const digitParticleProgress = (transition, seed) => {
   const stagger = seed * 0.045;
   const local = clamp((clamp(transition, 0, 1) - stagger) / Math.max(0.001, 1 - stagger), 0, 1);
@@ -3268,7 +3286,10 @@ class MapleExperience {
         const now = this.audioContext.currentTime;
         this.musicGain.gain.cancelScheduledValues(now);
         this.musicGain.gain.setValueAtTime(0, now);
-        this.musicGain.gain.linearRampToValueAtTime(0.52, now + 1.4);
+        this.musicGain.gain.linearRampToValueAtTime(
+          BACKGROUND_MUSIC_GAIN,
+          now + 1.4,
+        );
       })
       .catch((error) => console.warn("Background music could not start", error))
       .finally(() => {
@@ -4502,7 +4523,10 @@ class MapleExperience {
     if (this.stage !== "active") return;
     const countingHand = this.findCountingHand(recentHands);
     const rawCount = countingHand?.fingerCount || 0;
-    const digitShapeReady = rawCount !== 1 || isSingleFingerDigitHand(countingHand);
+    const digitShapeReady =
+      rawCount === 3
+        ? isThreeFingerDigitHand(countingHand)
+        : rawCount !== 1 || isSingleFingerDigitHand(countingHand);
     const candidate =
       rawCount >= 1 && rawCount <= 3 && digitShapeReady ? rawCount : 0;
     if (candidate !== this.digitCandidate) {
