@@ -1935,6 +1935,10 @@ class MapleExperience {
     this.isCameraStarting = false;
     this.cameraReady = false;
     this.visionReady = false;
+    this.poseReady = false;
+    this.cameraStream = null;
+    this.visionFilesetPromise = null;
+    this.supportVisionPromise = null;
     this.video = document.querySelector("#cameraVideo");
     this.cameraBackdrop = document.querySelector("#cameraBackdrop");
     this.cameraBackdropVideo = document.querySelector("#cameraBackdropVideo");
@@ -3319,12 +3323,13 @@ class MapleExperience {
     this.cameraButton.classList.add("is-loading");
     this.cameraButton.querySelector(".button-label").textContent = "正在连接";
     this.scanState.classList.add("is-visible");
-    this.scanText.textContent = "正在唤醒摄像头与多人姿态感知";
+    this.scanText.textContent = "正在请求摄像头权限";
     this.app.classList.add("has-camera");
     this.cameraError.classList.remove("is-visible");
 
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const cameraConstraints = {
         audio: false,
         video: {
           facingMode: "user",
@@ -3332,50 +3337,176 @@ class MapleExperience {
           height: { ideal: 540 },
           frameRate: { ideal: 30, max: 30 },
         },
-      });
+      };
+      try {
+        stream = await this.withTimeout(
+          navigator.mediaDevices.getUserMedia(cameraConstraints),
+          24000,
+          "CAMERA_PERMISSION_TIMEOUT",
+        );
+      } catch (error) {
+        if (error?.name !== "OverconstrainedError") throw error;
+        stream = await this.withTimeout(
+          navigator.mediaDevices.getUserMedia({ audio: false, video: true }),
+          16000,
+          "CAMERA_PERMISSION_TIMEOUT",
+        );
+      }
 
+      this.cameraStream = stream;
       this.video.srcObject = stream;
       this.cameraBackdropVideo.srcObject = stream;
-      await new Promise((resolve) => {
-        if (this.video.readyState >= 2) resolve();
-        else this.video.addEventListener("loadeddata", resolve, { once: true });
+      stream.getVideoTracks().forEach((track) => {
+        track.addEventListener("ended", () => {
+          if (this.cameraStream !== stream) return;
+          this.stopCameraStream();
+          this.showCameraError("摄像头连接已断开，请重新连接。");
+        }, { once: true });
       });
-      await this.video.play();
+
+      this.scanText.textContent = "摄像头已授权，正在读取画面";
+      await this.waitForVideoReady(this.video, 9000);
+      await this.withTimeout(this.video.play(), 5000, "CAMERA_VIDEO_TIMEOUT");
       this.cameraBackdropVideo.play().catch(() => {});
       this.cameraReady = true;
+      this.isCameraStarting = false;
       this.resizeLandmarkCanvas();
       this.updateCameraBackdrop();
-      document.querySelector("#cameraMode").textContent = "INITIALIZING AI";
-
-      await this.initHandLandmarker();
-      this.visionReady = true;
-      document.querySelector("#cameraMode").textContent = "MULTI-PERSON POSE";
-      document.querySelector("#cameraHint").textContent = "站到中央 · 双手五指张开";
-      this.cameraButton.classList.remove("is-loading");
-      this.cameraButton.querySelector(".button-label").textContent = "等待启动手势";
-      this.scanText.textContent = "站到画面中央，双手五指完全张开";
+      document.querySelector("#cameraMode").textContent = "CAMERA READY · LOADING HAND AI";
+      this.cameraButton.querySelector(".button-label").textContent = "加载手势识别";
+      this.scanText.textContent = "摄像头已连接，正在加载手势识别模型…";
       this.scanState.classList.add("is-visible");
+
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+
+      await this.withTimeout(
+        this.initHandLandmarker(),
+        24000,
+        "HAND_MODEL_TIMEOUT",
+      );
+      this.visionReady = true;
+      this.refreshCameraVisionStatus();
+      this.initSupportingVision().catch((error) => {
+        console.error("Support vision initialization failed", error);
+        this.stopCameraStream();
+        this.showCameraError("多人姿态模型加载失败，请重新点击摄像头重试。");
+      });
     } catch (error) {
       console.error(error);
+      if (stream) stream.getTracks().forEach((track) => track.stop());
+      this.stopCameraStream();
       this.isCameraStarting = false;
       this.cameraButton.classList.remove("is-loading");
       this.cameraButton.querySelector(".button-label").textContent = "重新连接摄像头";
-      const permissionDenied =
-        error?.name === "NotAllowedError" || error?.name === "PermissionDeniedError";
-      this.showCameraError(
-        permissionDenied
-          ? "摄像头权限被拒绝，请在浏览器网站设置中允许后重试。"
-          : "请检查摄像头是否被其他应用占用，并确认页面通过 localhost 打开。",
-      );
+      this.showCameraError(this.getCameraErrorMessage(error));
+    }
+  }
+
+  async getVisionFileset() {
+    if (!this.visionFilesetPromise) {
+      const wasmPath = new URL("../vendor/wasm", import.meta.url).href;
+      this.visionFilesetPromise = FilesetResolver.forVisionTasks(wasmPath)
+        .catch((error) => {
+          this.visionFilesetPromise = null;
+          throw error;
+        });
+    }
+    return this.visionFilesetPromise;
+  }
+
+  withTimeout(promise, timeoutMs, timeoutCode) {
+    let timer = 0;
+    const timeout = new Promise((_, reject) => {
+      timer = window.setTimeout(() => {
+        const error = new Error(timeoutCode);
+        error.code = timeoutCode;
+        reject(error);
+      }, timeoutMs);
+    });
+    return Promise.race([promise, timeout]).finally(() => window.clearTimeout(timer));
+  }
+
+  waitForVideoReady(video, timeoutMs) {
+    if (video.readyState >= 2 && video.videoWidth > 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        cleanup();
+        const error = new Error("CAMERA_VIDEO_TIMEOUT");
+        error.code = "CAMERA_VIDEO_TIMEOUT";
+        reject(error);
+      }, timeoutMs);
+      const cleanup = () => {
+        window.clearTimeout(timeout);
+        video.removeEventListener("loadeddata", onReady);
+        video.removeEventListener("loadedmetadata", onReady);
+        video.removeEventListener("error", onError);
+      };
+      const onReady = () => {
+        if (video.readyState < 2 || video.videoWidth <= 0) return;
+        cleanup();
+        resolve();
+      };
+      const onError = () => {
+        cleanup();
+        const error = new Error("CAMERA_VIDEO_FAILED");
+        error.code = "CAMERA_VIDEO_FAILED";
+        reject(error);
+      };
+      video.addEventListener("loadeddata", onReady);
+      video.addEventListener("loadedmetadata", onReady);
+      video.addEventListener("error", onError, { once: true });
+    });
+  }
+
+  stopCameraStream() {
+    const stream = this.cameraStream;
+    this.cameraStream = null;
+    if (stream) stream.getTracks().forEach((track) => track.stop());
+    this.video.srcObject = null;
+    this.cameraBackdropVideo.srcObject = null;
+    this.cameraReady = false;
+    this.visionReady = false;
+    this.poseReady = Boolean(this.poseLandmarker);
+    this.updateCameraBackdrop();
+  }
+
+  getCameraErrorMessage(error) {
+    if (error?.code === "CAMERA_PERMISSION_TIMEOUT") {
+      return "摄像头没有及时响应，请检查系统摄像头权限后重试。";
+    }
+    if (error?.code === "CAMERA_VIDEO_TIMEOUT" || error?.code === "CAMERA_VIDEO_FAILED") {
+      return "摄像头已授权，但没有收到画面。请关闭其他占用摄像头的应用后重试。";
+    }
+    if (error?.code === "HAND_MODEL_TIMEOUT") {
+      return "摄像头已连接，但手势模型加载超时。请刷新页面后重试。";
+    }
+    const name = error?.name || "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return "摄像头权限被拒绝，请在浏览器网站设置中允许后重试。";
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return "没有检测到可用摄像头，请连接摄像头后重试。";
+    }
+    if (name === "NotReadableError" || name === "TrackStartError" || name === "AbortError") {
+      return "摄像头正被其他应用占用，请关闭占用程序后重试。";
+    }
+    return "摄像头连接失败。请确认页面通过 HTTPS 或 localhost 打开，并检查系统摄像头权限。";
+  }
+
+  async createVisionTask(factory, options, label) {
+    try {
+      return await factory(options);
+    } catch (gpuError) {
+      console.warn(`${label} GPU delegate unavailable, falling back to CPU.`, gpuError);
+      options.baseOptions.delegate = "CPU";
+      return factory(options);
     }
   }
 
   async initHandLandmarker() {
-    const wasmPath = new URL("../vendor/wasm", import.meta.url).href;
+    if (this.handLandmarker) return;
+    const vision = await this.getVisionFileset();
     const modelPath = new URL("../vendor/hand_landmarker.task", import.meta.url).href;
-    const poseModelPath = new URL("../vendor/pose_landmarker_lite.task", import.meta.url).href;
-    const faceModelPath = new URL("../vendor/blaze_face_short_range.tflite", import.meta.url).href;
-    const vision = await FilesetResolver.forVisionTasks(wasmPath);
     const options = {
       baseOptions: {
         modelAssetPath: modelPath,
@@ -3387,87 +3518,125 @@ class MapleExperience {
       minHandPresenceConfidence: 0.4,
       minTrackingConfidence: 0.36,
     };
+    this.handLandmarker = await this.createVisionTask(
+      (taskOptions) => HandLandmarker.createFromOptions(vision, taskOptions),
+      options,
+      "Hand landmarker",
+    );
+  }
 
-    try {
-      this.handLandmarker = await HandLandmarker.createFromOptions(vision, options);
-    } catch (gpuError) {
-      console.warn("GPU delegate unavailable, falling back to CPU.", gpuError);
-      options.baseOptions.delegate = "CPU";
-      this.handLandmarker = await HandLandmarker.createFromOptions(vision, options);
+  refreshCameraVisionStatus() {
+    if (!this.cameraReady) return;
+    if (this.visionReady && this.poseReady) {
+      this.cameraButton.classList.remove("is-loading");
+      this.cameraButton.querySelector(".button-label").textContent = "等待启动手势";
+      document.querySelector("#cameraMode").textContent = "MULTI-PERSON POSE";
+      document.querySelector("#cameraHint").textContent = "站到中央 · 双手五指张开";
+      this.scanText.textContent = "站到画面中央，双手五指完全张开";
+      this.scanState.classList.add("is-visible");
+      return;
     }
+    this.cameraButton.classList.add("is-loading");
+    this.cameraButton.querySelector(".button-label").textContent = this.visionReady
+      ? "加载多人姿态"
+      : "加载手势识别";
+    document.querySelector("#cameraMode").textContent = this.visionReady
+      ? "CAMERA READY · LOADING POSE AI"
+      : "CAMERA READY · LOADING HAND AI";
+    this.scanText.textContent = this.visionReady
+      ? "手势识别已连接，正在加载多人姿态模型…"
+      : "摄像头已连接，正在加载手势识别模型…";
+    this.scanState.classList.add("is-visible");
+  }
 
-    const poseOptions = {
-      baseOptions: {
-        modelAssetPath: poseModelPath,
-        delegate: "GPU",
-      },
-      runningMode: "VIDEO",
-      numPoses: 4,
-      minPoseDetectionConfidence: 0.48,
-      minPosePresenceConfidence: 0.48,
-      minTrackingConfidence: 0.45,
-      outputSegmentationMasks: true,
-    };
-    try {
-      this.poseLandmarker = await PoseLandmarker.createFromOptions(vision, poseOptions);
-    } catch (gpuError) {
-      console.warn("Pose landmarker GPU delegate unavailable, falling back to CPU.", gpuError);
-      poseOptions.baseOptions.delegate = "CPU";
-      this.poseLandmarker = await PoseLandmarker.createFromOptions(vision, poseOptions);
+  async initSupportingVision() {
+    if (this.poseReady) {
+      this.refreshCameraVisionStatus();
+      return;
     }
+    if (this.supportVisionPromise) return this.supportVisionPromise;
 
-    const activePoseOptions = {
-      baseOptions: {
-        modelAssetPath: poseModelPath,
-        delegate: "GPU",
-      },
-      runningMode: "VIDEO",
-      numPoses: 2,
-      minPoseDetectionConfidence: 0.46,
-      minPosePresenceConfidence: 0.46,
-      minTrackingConfidence: 0.42,
-      outputSegmentationMasks: false,
-    };
-    try {
-      this.activePoseLandmarker = await PoseLandmarker.createFromOptions(
-        vision,
+    this.supportVisionPromise = (async () => {
+      const vision = await this.getVisionFileset();
+      const poseModelPath = new URL("../vendor/pose_landmarker_lite.task", import.meta.url).href;
+      const faceModelPath = new URL("../vendor/blaze_face_short_range.tflite", import.meta.url).href;
+      const poseOptions = {
+        baseOptions: {
+          modelAssetPath: poseModelPath,
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numPoses: 4,
+        minPoseDetectionConfidence: 0.48,
+        minPosePresenceConfidence: 0.48,
+        minTrackingConfidence: 0.45,
+        outputSegmentationMasks: true,
+      };
+      this.poseLandmarker = await this.withTimeout(
+        this.createVisionTask(
+          (taskOptions) => PoseLandmarker.createFromOptions(vision, taskOptions),
+          poseOptions,
+          "Pose landmarker",
+        ),
+        30000,
+        "POSE_MODEL_TIMEOUT",
+      );
+      this.poseReady = true;
+      this.refreshCameraVisionStatus();
+
+      const activePoseOptions = {
+        baseOptions: {
+          modelAssetPath: poseModelPath,
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numPoses: 2,
+        minPoseDetectionConfidence: 0.46,
+        minPosePresenceConfidence: 0.46,
+        minTrackingConfidence: 0.42,
+        outputSegmentationMasks: false,
+      };
+      this.createVisionTask(
+        (taskOptions) => PoseLandmarker.createFromOptions(vision, taskOptions),
         activePoseOptions,
-      );
-    } catch (gpuError) {
-      console.warn(
-        "Active pose landmarker GPU delegate unavailable, falling back to CPU.",
-        gpuError,
-      );
-      activePoseOptions.baseOptions.delegate = "CPU";
-      this.activePoseLandmarker = await PoseLandmarker.createFromOptions(
-        vision,
-        activePoseOptions,
-      );
-    }
+        "Active pose landmarker",
+      ).then((landmarker) => {
+        this.activePoseLandmarker = landmarker;
+      }).catch((error) => {
+        console.warn("Active pose landmarker unavailable; using the main pose model.", error);
+      });
 
-    const faceOptions = {
-      baseOptions: {
-        modelAssetPath: faceModelPath,
-        delegate: "GPU",
-      },
-      runningMode: "VIDEO",
-      minDetectionConfidence: 0.55,
-      minSuppressionThreshold: 0.3,
-    };
-    try {
-      this.faceDetector = await FaceDetector.createFromOptions(vision, faceOptions);
-    } catch (gpuError) {
-      console.warn("Face detector GPU delegate unavailable, falling back to CPU.", gpuError);
-      faceOptions.baseOptions.delegate = "CPU";
-      this.faceDetector = await FaceDetector.createFromOptions(vision, faceOptions);
-    }
-    this.faceDetectorReady = Boolean(this.faceDetector);
+      const faceOptions = {
+        baseOptions: {
+          modelAssetPath: faceModelPath,
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        minDetectionConfidence: 0.55,
+        minSuppressionThreshold: 0.3,
+      };
+      this.createVisionTask(
+        (taskOptions) => FaceDetector.createFromOptions(vision, taskOptions),
+        faceOptions,
+        "Face detector",
+      ).then((detector) => {
+        this.faceDetector = detector;
+        this.faceDetectorReady = Boolean(detector);
+      }).catch((error) => {
+        console.warn("Face detector unavailable; pose tracking remains active.", error);
+      });
+    })().catch((error) => {
+      this.supportVisionPromise = null;
+      throw error;
+    });
+
+    return this.supportVisionPromise;
   }
 
   showCameraError(message) {
     this.isCameraStarting = false;
-    this.cameraReady = false;
-    this.updateCameraBackdrop();
+    this.cameraButton.classList.remove("is-loading");
+    this.cameraButton.querySelector(".button-label").textContent = "重新连接摄像头";
     this.app.classList.add("has-camera");
     this.cameraError.classList.add("is-visible");
     this.cameraErrorText.textContent = message;
@@ -3662,7 +3831,8 @@ class MapleExperience {
         ? this.activePoseLandmarker || this.poseLandmarker
         : this.poseLandmarker;
     if (!detector || !this.cameraReady) return;
-    const segmentationEnabled = detector === this.poseLandmarker;
+    const segmentationEnabled =
+      detector === this.poseLandmarker && this.stage !== "active";
     this.nextPoseDetectionAt =
       performance.now() + (this.stage === "active" ? 320 : 140);
     this.lastPoseDetectionAt = performance.now();
@@ -4723,6 +4893,13 @@ class MapleExperience {
       this.targetParticleMotionSpeed = 1;
       this.resetCooldown = Math.max(0, this.resetCooldown - delta);
       if (this.cameraReady && this.visionReady) {
+        if (!this.poseReady) {
+          this.activationHold = 0;
+          this.scanProgressBar.style.transform = "scaleX(0)";
+          this.statusTextOutput.textContent = "正在初始化多人姿态";
+          this.cameraHintOutput.textContent = "摄像头已连接 · 手势模型已加载 · 正在加载多人姿态";
+          return;
+        }
         const targetState = this.evaluatePrimaryPerson(now);
         const bothHandsFullyOpen =
           gestureHands.length === 2 && gestureHands.every(isFiveFingerOpen);
