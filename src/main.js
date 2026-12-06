@@ -1939,7 +1939,8 @@ class MapleExperience {
     this.cameraStream = null;
     this.visionFilesetPromise = null;
     this.handLandmarkerPromise = null;
-    this.handModelBufferPromise = null;
+    this.poseLandmarkerPromise = null;
+    this.visionModelBufferPromises = new Map();
     this.supportVisionPromise = null;
     this.video = document.querySelector("#cameraVideo");
     this.cameraBackdrop = document.querySelector("#cameraBackdrop");
@@ -3369,6 +3370,10 @@ class MapleExperience {
       }
 
       this.cameraStream = stream;
+      const poseModelWarmup = this.getPoseModelBuffer(
+        new URL("../vendor/pose_landmarker_lite.task", import.meta.url).href,
+      );
+      poseModelWarmup.catch(() => {});
       const handModelWarmup = this.initHandLandmarker();
       handModelWarmup.catch(() => {});
       this.video.srcObject = stream;
@@ -3524,9 +3529,8 @@ class MapleExperience {
       this.initSupportingVision().catch((error) => {
         console.error("Support vision initialization failed", error);
         this.isCameraStarting = false;
-        this.cameraButton.classList.remove("is-loading");
-        this.cameraButton.querySelector(".button-label").textContent = "重试多人姿态";
-        this.showToast("多人姿态尚未就绪；摄像头和手势识别仍可使用。");
+        this.refreshCameraVisionStatus();
+        this.showToast("手势交互已可用；多人姿态会在后台继续加载。");
       });
     } catch (error) {
       console.error("Hand model initialization failed", error);
@@ -3580,31 +3584,87 @@ class MapleExperience {
   }
 
   getHandModelBuffer(modelPath) {
-    if (!this.handModelBufferPromise) {
-      this.handModelBufferPromise = fetch(modelPath, { cache: "force-cache" })
+    return this.getVisionModelBuffer(modelPath);
+  }
+
+  getPoseModelBuffer(modelPath) {
+    return this.getVisionModelBuffer(modelPath);
+  }
+
+  getVisionModelBuffer(modelPath) {
+    if (!this.visionModelBufferPromises.has(modelPath)) {
+      const modelBufferPromise = fetch(modelPath, { cache: "force-cache" })
         .then((response) => {
           if (!response.ok) {
-            throw new Error(`HAND_MODEL_HTTP_${response.status}`);
+            throw new Error(`VISION_MODEL_HTTP_${response.status}`);
           }
           return response.arrayBuffer();
         })
-        .then((buffer) => new Uint8Array(buffer))
-        .catch((error) => {
-          this.handModelBufferPromise = null;
-          throw error;
-        });
+        .then((buffer) => new Uint8Array(buffer));
+      this.visionModelBufferPromises.set(modelPath, modelBufferPromise);
+      modelBufferPromise.catch(() => {
+        this.visionModelBufferPromises.delete(modelPath);
+      });
     }
-    return this.handModelBufferPromise;
+    return this.visionModelBufferPromises.get(modelPath);
+  }
+
+  async initPoseLandmarker() {
+    if (this.poseLandmarker) return this.poseLandmarker;
+    if (this.poseLandmarkerPromise) return this.poseLandmarkerPromise;
+
+    this.poseLandmarkerPromise = (async () => {
+      const modelPath = new URL(
+        "../vendor/pose_landmarker_lite.task",
+        import.meta.url,
+      ).href;
+      const [vision, modelBuffer] = await Promise.all([
+        this.getVisionFileset(),
+        this.getPoseModelBuffer(modelPath),
+      ]);
+      const options = {
+        baseOptions: {
+          modelAssetBuffer: modelBuffer,
+          delegate: "GPU",
+        },
+        runningMode: "VIDEO",
+        numPoses: 4,
+        minPoseDetectionConfidence: 0.48,
+        minPosePresenceConfidence: 0.48,
+        minTrackingConfidence: 0.45,
+        outputSegmentationMasks: true,
+      };
+      const landmarker = await this.createVisionTask(
+        (taskOptions) => PoseLandmarker.createFromOptions(vision, taskOptions),
+        options,
+        "Pose landmarker",
+      );
+      this.poseLandmarker = landmarker;
+      this.poseReady = true;
+      this.refreshCameraVisionStatus();
+      return landmarker;
+    })().catch((error) => {
+      this.poseLandmarkerPromise = null;
+      throw error;
+    });
+
+    return this.poseLandmarkerPromise;
   }
 
   refreshCameraVisionStatus() {
     if (!this.cameraReady) return;
-    if (this.visionReady && this.poseReady) {
+    if (this.visionReady) {
       this.cameraButton.classList.remove("is-loading");
       this.cameraButton.querySelector(".button-label").textContent = "等待启动手势";
-      document.querySelector("#cameraMode").textContent = "MULTI-PERSON POSE";
-      document.querySelector("#cameraHint").textContent = "站到中央 · 双手五指张开";
-      this.scanText.textContent = "站到画面中央，双手五指完全张开";
+      document.querySelector("#cameraMode").textContent = this.poseReady
+        ? "MULTI-PERSON POSE"
+        : "HAND AI READY · POSE AI CACHING";
+      document.querySelector("#cameraHint").textContent = this.poseReady
+        ? "站到中央 · 双手五指张开"
+        : "手势已连接 · 站到中央张开双手";
+      this.scanText.textContent = this.poseReady
+        ? "站到画面中央，双手五指完全张开"
+        : "手势已连接，站到画面中央并张开双手五指";
       this.scanState.classList.add("is-visible");
       return;
     }
@@ -3630,57 +3690,17 @@ class MapleExperience {
 
     this.supportVisionPromise = (async () => {
       const vision = await this.getVisionFileset();
-      const poseModelPath = new URL("../vendor/pose_landmarker_lite.task", import.meta.url).href;
       const faceModelPath = new URL("../vendor/blaze_face_short_range.tflite", import.meta.url).href;
-      const poseOptions = {
-        baseOptions: {
-          modelAssetPath: poseModelPath,
-          delegate: "GPU",
-        },
-        runningMode: "VIDEO",
-        numPoses: 4,
-        minPoseDetectionConfidence: 0.48,
-        minPosePresenceConfidence: 0.48,
-        minTrackingConfidence: 0.45,
-        outputSegmentationMasks: true,
-      };
-      this.poseLandmarker = await this.withTimeout(
-        this.createVisionTask(
-          (taskOptions) => PoseLandmarker.createFromOptions(vision, taskOptions),
-          poseOptions,
-          "Pose landmarker",
-        ),
-        30000,
+      await this.withTimeout(
+        this.initPoseLandmarker(),
+        180000,
         "POSE_MODEL_TIMEOUT",
       );
-      this.poseReady = true;
-      this.refreshCameraVisionStatus();
 
-      const activePoseOptions = {
-        baseOptions: {
-          modelAssetPath: poseModelPath,
-          delegate: "GPU",
-        },
-        runningMode: "VIDEO",
-        numPoses: 2,
-        minPoseDetectionConfidence: 0.46,
-        minPosePresenceConfidence: 0.46,
-        minTrackingConfidence: 0.42,
-        outputSegmentationMasks: false,
-      };
-      this.createVisionTask(
-        (taskOptions) => PoseLandmarker.createFromOptions(vision, taskOptions),
-        activePoseOptions,
-        "Active pose landmarker",
-      ).then((landmarker) => {
-        this.activePoseLandmarker = landmarker;
-      }).catch((error) => {
-        console.warn("Active pose landmarker unavailable; using the main pose model.", error);
-      });
-
+      const faceModelBuffer = await this.getVisionModelBuffer(faceModelPath);
       const faceOptions = {
         baseOptions: {
-          modelAssetPath: faceModelPath,
+          modelAssetBuffer: faceModelBuffer,
           delegate: "GPU",
         },
         runningMode: "VIDEO",
@@ -3778,7 +3798,11 @@ class MapleExperience {
     this.leafFall.setActive(true);
     document.querySelector("#fallingLeafCanvas").style.opacity = "0.16";
     this.startMusic();
-    document.querySelector("#statusText").textContent = this.cameraReady ? "多人姿态已连接" : "预览模式";
+    document.querySelector("#statusText").textContent = this.cameraReady
+      ? this.poseReady
+        ? "多人姿态已连接"
+        : "手势交互已连接"
+      : "预览模式";
     document.querySelector("#liveStatus").classList.add("is-live");
   }
 
@@ -4965,22 +4989,26 @@ class MapleExperience {
       this.targetParticleMotionSpeed = 1;
       this.resetCooldown = Math.max(0, this.resetCooldown - delta);
       if (this.cameraReady && this.visionReady) {
-        if (!this.poseReady) {
-          this.activationHold = 0;
-          this.scanProgressBar.style.transform = "scaleX(0)";
-          this.statusTextOutput.textContent = "正在初始化多人姿态";
-          this.cameraHintOutput.textContent = "摄像头已连接 · 手势模型已加载 · 正在加载多人姿态";
-          return;
-        }
-        const targetState = this.evaluatePrimaryPerson(now);
         const bothHandsFullyOpen =
           gestureHands.length === 2 && gestureHands.every(isFiveFingerOpen);
+        const targetState = this.poseReady
+          ? this.evaluatePrimaryPerson(now)
+          : {
+              ready: gestureHands.length === 2,
+              reason:
+                gestureHands.length === 2
+                  ? "手势模式已就绪"
+                  : "请同时伸出双手，五指完全张开",
+            };
+        const activationKey = this.poseReady
+          ? this.primaryPose?.slot
+          : "hand-only";
         this.activationOpenHandGrace = bothHandsFullyOpen
           ? 0.26
           : Math.max(0, this.activationOpenHandGrace - delta);
-        if (targetState.ready && this.activationPoseSlot !== this.primaryPose.slot) {
+        if (targetState.ready && this.activationPoseSlot !== activationKey) {
           this.activationHold = 0;
-          this.activationPoseSlot = this.primaryPose.slot;
+          this.activationPoseSlot = activationKey;
         } else if (!targetState.ready) {
           this.activationPoseSlot = null;
         }
@@ -4999,9 +5027,16 @@ class MapleExperience {
         const progress = this.activationHold / ACTIVATION_DURATION;
         this.scanProgressBar.style.transform = `scaleX(${progress})`;
         this.scanState.classList.add("is-visible");
+        this.statusTextOutput.textContent = this.poseReady
+          ? "等待启动手势"
+          : "手势交互已连接";
         if (progress > 0.02) {
           this.scanText.textContent =
-            progress > 0.62 ? "中央人物与双手五指已确认，正在唤醒光叶" : "启动手势确认中，请保持双手张开";
+            progress > 0.62
+              ? this.poseReady
+                ? "中央人物与双手五指已确认，正在唤醒光叶"
+                : "双手五指已确认，正在唤醒光叶"
+              : "启动手势确认中，请保持双手张开";
           this.scanState.classList.toggle("is-ready", canActivate && progress > 0.45);
         } else if (!targetState.ready) {
           this.scanText.textContent = targetState.reason;
@@ -5025,8 +5060,12 @@ class MapleExperience {
             : ignoredHands.length
               ? `${ignoredHandLabel}被遮挡 · 已暂时忽略`
             : bothHandsFullyOpen
-              ? `${this.poseCount} 人追踪 · 启动手势确认中`
-              : "中央人物已锁定 · 请张开双手五指";
+              ? this.poseReady
+                ? `${this.poseCount} 人追踪 · 启动手势确认中`
+                : "双手已识别 · 启动手势确认中"
+              : this.poseReady
+                ? "中央人物已锁定 · 请张开双手五指"
+                : "请张开双手五指";
         if (progress >= 1) this.enterActive();
       }
       return;
