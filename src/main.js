@@ -67,7 +67,7 @@ const isThreeFingerDigitHand = (hand) => {
 const distance2D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const distance3D = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const ACTIVATION_DURATION = 1.5;
-const BACKGROUND_MUSIC_GAIN = 1.25;
+const BACKGROUND_MUSIC_GAIN = 0.52;
 const digitParticleProgress = (transition, seed) => {
   const stagger = seed * 0.045;
   const local = clamp((clamp(transition, 0, 1) - stagger) / Math.max(0.001, 1 - stagger), 0, 1);
